@@ -1,0 +1,807 @@
+-- Bike Life by ekiy : roues arriere et figures a moto ou en quad.
+-- X : leve ou repose la roue avant.  Y : figure suivante.
+-- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue.
+
+local VERSION = "0.4"
+local MOD = "Bike Life by ekiy"
+
+local KEY_UP = "X"
+local KEY_TRICK = "Y"
+local ANGLE = 58 -- hauteur de la roue arriere, en degres
+local MIN_SPEED = 2.5 -- m/s : il faut rouler un peu
+local LIFT = 2.2 -- vitesse a laquelle la roue monte (rad/s)
+local DROP = 1.3 -- vitesse a laquelle elle redescend
+local STEER = 0.9 -- virage pendant la roue arriere (rad/s)
+
+local clock = 0.0
+local function log(m)
+	vise.log("bike life: " .. m)
+end
+
+local refused = {}
+local function call(name, sig, ...)
+	local r = table.pack(pcall(vise.native.call, name, sig, ...))
+	if not r[1] and not refused[name] then
+		refused[name] = true
+		log(name .. " refused: " .. tostring(r[2]))
+	end
+	return table.unpack(r, 1, r.n)
+end
+
+local function ask(kind, name, sig, ...)
+	local ok, a, b, c = call(name, sig, ...)
+	if ok and type(a) == kind then
+		return a, b, c
+	end
+	return nil
+end
+
+local function valid(h)
+	return type(h) == "string" and vise.native.handle_valid(h)
+end
+
+-- Axes of an entity in the world: right, forward, up.
+local function axes(e)
+	local ox, oy, oz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", e, 0.0, 0.0, 0.0)
+	if ox == nil then
+		return nil
+	end
+	local out = {}
+	for i, a in { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } } do
+		local x, y, z = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", e, a[1], a[2], a[3])
+		if x == nil then
+			return nil
+		end
+		out[i] = { x - ox, y - oy, z - oz }
+	end
+	return out[1], out[2], out[3]
+end
+
+local kinds, quads = {}, {}
+local function rideable(v)
+	local model = ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", v)
+	if model == nil then
+		return false
+	end
+	if kinds[model] == nil then
+		quads[model] = ask("boolean", "VEHICLE::IS_THIS_MODEL_A_QUADBIKE", "u64->b", model) == true
+		kinds[model] = quads[model] or ask("boolean", "VEHICLE::IS_THIS_MODEL_A_BIKE", "u64->b", model) == true
+	end
+	return kinds[model]
+end
+
+local function my_bike(p)
+	local v = ask("string", "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", p, false)
+	if not valid(v) or not rideable(v) then
+		return nil
+	end
+	if ask("string", "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", v, -1) ~= p then
+		return nil
+	end
+	return v
+end
+
+
+-- Figures : le corps est calcule dans le repere de la moto, os par os.
+local function qmul(a, b)
+	return {
+		a[4] * b[1] + a[1] * b[4] + a[2] * b[3] - a[3] * b[2],
+		a[4] * b[2] - a[1] * b[3] + a[2] * b[4] + a[3] * b[1],
+		a[4] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[4],
+		a[4] * b[4] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+	}
+end
+local function qinv(a)
+	return { -a[1], -a[2], -a[3], a[4] }
+end
+local function qnorm(a)
+	local l = math.sqrt(a[1] ^ 2 + a[2] ^ 2 + a[3] ^ 2 + a[4] ^ 2)
+	return { a[1] / l, a[2] / l, a[3] / l, a[4] / l }
+end
+local function qaxis(x, y, z, deg)
+	local h = math.rad(deg) / 2
+	local s = math.sin(h)
+	return { x * s, y * s, z * s, math.cos(h) }
+end
+local function qturn(q, v)
+	local tx = 2 * (q[2] * v[3] - q[3] * v[2])
+	local ty = 2 * (q[3] * v[1] - q[1] * v[3])
+	local tz = 2 * (q[1] * v[2] - q[2] * v[1])
+	return {
+		v[1] + q[4] * tx + q[2] * tz - q[3] * ty,
+		v[2] + q[4] * ty + q[3] * tx - q[1] * tz,
+		v[3] + q[4] * tz + q[1] * ty - q[2] * tx,
+	}
+end
+local function add(a, b, k)
+	k = k or 1
+	return { a[1] + b[1] * k, a[2] + b[2] * k, a[3] + b[3] * k }
+end
+local function dot(a, b)
+	return a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+end
+local function cross(a, b)
+	return { a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1] }
+end
+local function len(a)
+	return math.sqrt(dot(a, a))
+end
+local function unit(a)
+	local l = math.max(len(a), 1e-6)
+	return { a[1] / l, a[2] / l, a[3] / l }
+end
+local function qbetween(a, b) -- shortest turn from a to b
+	a, b = unit(a), unit(b)
+	local w = 1 + dot(a, b)
+	if w < 1e-4 then
+		return { 0, 0, 1, 0 }
+	end
+	return qnorm({ a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1], w })
+end
+local function qeuler(x, y, z) -- turn order of the game: X, then Y, then Z (measured)
+	return qmul(qmul({ 0, 0, math.sin(z / 2), math.cos(z / 2) }, { 0, math.sin(y / 2), 0, math.cos(y / 2) }), { math.sin(x / 2), 0, 0, math.cos(x / 2) })
+end
+local function qmatrix(r, f, u)
+	local w = math.sqrt(math.max(0, 1 + r[1] + f[2] + u[3])) / 2
+	local x = math.sqrt(math.max(0, 1 + r[1] - f[2] - u[3])) / 2
+	local y = math.sqrt(math.max(0, 1 - r[1] + f[2] - u[3])) / 2
+	local z = math.sqrt(math.max(0, 1 - r[1] - f[2] + u[3])) / 2
+	if w > 0.1 then
+		x = if f[3] - u[2] < 0 then -x else x
+		y = if u[1] - r[3] < 0 then -y else y
+		z = if r[2] - f[1] < 0 then -z else z
+	else
+		local m = math.max(x, y, z)
+		if m == x then
+			y = if r[2] + f[1] < 0 then -y else y
+			z = if u[1] + r[3] < 0 then -z else z
+			w = if f[3] - u[2] < 0 then -w else w
+		elseif m == y then
+			x = if r[2] + f[1] < 0 then -x else x
+			z = if f[3] + u[2] < 0 then -z else z
+			w = if u[1] - r[3] < 0 then -w else w
+		else
+			x = if u[1] + r[3] < 0 then -x else x
+			y = if f[3] + u[2] < 0 then -y else y
+			w = if r[2] - f[1] < 0 then -w else w
+		end
+	end
+	return qnorm({ x, y, z, w })
+end
+
+local BONES = {
+	root = "SKEL_ROOT", spine0 = "SKEL_Spine0", spine2 = "SKEL_Spine2", neck = "SKEL_Neck1", head = "SKEL_Head",
+	rarm = "SKEL_R_UpperArm", rfore = "SKEL_R_Forearm", rhand = "SKEL_R_Hand",
+	larm = "SKEL_L_UpperArm", lfore = "SKEL_L_Forearm", lhand = "SKEL_L_Hand",
+	rthigh = "SKEL_R_Thigh", rcalf = "SKEL_R_Calf", rfoot = "SKEL_R_Foot",
+	lthigh = "SKEL_L_Thigh", lcalf = "SKEL_L_Calf", lfoot = "SKEL_L_Foot",
+}
+
+-- seat : place du bassin par rapport au milieu du guidon, dans le repere de la moto (droite, avant, haut), en metres.
+-- hips, chest, head : vers ou pointent le haut et la droite de cette partie du corps.
+-- bras et jambes : "hold" garde la prise, sinon directions { haut du membre, bas }.
+-- Toutes les directions sont dans un repere a plat : droite, avant, haut du monde.
+local TRICKS = {
+	{ name = "Main au sol", touch = true, angle = 62, seat = { -0.05, -0.7, -0.17 },
+		hips = { { 0, -0.95, 0.3 }, { 0.94, 0, 0.3 } }, chest = { { -0.12, -0.96, 0.2 }, { 0.2, 0.15, 0.95 } }, head = { { -0.1, -0.95, 0.2 }, { 0.6, 0, 0.75 } },
+		rarm = "hold", larm = { { -0.1, -0.22, -0.97 }, { -0.03, -0.18, -0.98 } }, rleg = "hold", lleg = "hold" },
+	{ name = "Sans les mains", angle = 62, seat = { 0, -0.63, -0.12 },
+		hips = { { 0, -0.45, 0.9 }, { 1, 0, 0 } }, chest = { { 0, -0.12, 1 }, { 1, 0, 0 } }, head = { { 0, -0.35, 0.94 }, { 1, 0, 0 } },
+		rarm = { { 0.76, -0.2, -0.62 }, { 0.84, -0.1, -0.53 } }, larm = { { -0.76, -0.2, -0.62 }, { -0.84, -0.1, -0.53 } }, rleg = "hold", lleg = "hold" },
+	{ name = "Debout sur l'arriere", angle = 72, seat = { 0, 0.04, 0.4 },
+		hips = { { 0, 0.3, 0.95 }, { 1, 0, 0 } }, chest = { { 0, 0.15, 0.99 }, { 1, 0, 0 } }, head = { { 0, -0.35, 0.94 }, { 1, 0, 0 } },
+		rarm = "hold", larm = "hold",
+		rleg = { { -0.04, 0.45, -0.89 }, { -0.04, 0.05, -1 } }, lleg = { { 0.04, 0.45, -0.89 }, { 0.04, 0.05, -1 } } },
+	{ name = "Couche en arriere", angle = 66, seat = { 0, -0.6, -0.14 },
+		hips = { { 0, -0.86, 0.5 }, { 1, 0, 0 } }, chest = { { 0, -0.78, 0.62 }, { 1, 0, 0 } }, head = { { 0, -0.45, 0.9 }, { 1, 0, 0 } },
+		rarm = "hold", larm = "hold", rleg = "hold", lleg = "hold" },
+	{ name = "Une main", angle = 64, seat = { 0, -0.67, -0.15 },
+		hips = { { 0, -0.5, 0.87 }, { 1, 0, 0 } }, chest = { { -0.05, -0.36, 0.93 }, { 0.95, -0.25, 0 } }, head = { { 0, -0.35, 0.94 }, { 1, 0, 0 } },
+		rarm = "hold", larm = { { -0.32, 0.12, -0.94 }, { -0.2, 0.36, -0.91 } }, rleg = "hold", lleg = "hold" },
+	{ name = "Jambe en arriere", angle = 72, seat = { 0.03, 0, 0.42 },
+		hips = { { 0, 0.25, 0.97 }, { 1, 0, 0 } }, chest = { { 0, 0.22, 0.97 }, { 1, 0, 0 } }, head = { { 0, -0.35, 0.94 }, { 1, 0, 0 } },
+		rarm = "hold", larm = "hold",
+		rleg = { { -0.05, 0.64, -0.77 }, { -0.06, 0.16, -0.98 } }, lleg = { { -0.12, -0.3, -0.95 }, { -0.1, -0.55, -0.83 } } },
+}
+local OPEN = { R = 30, L = 30 } -- degres par phalange, avant la mesure des doigts sur le guidon
+-- on a quad the hand goes to the road behind the rear rack, not beside the wheel: it stands up a little more
+do
+	local wide = table.clone(TRICKS[1])
+	wide.sway = true -- the hips may slide sideways to keep the hand on the bar
+	wide.angle, wide.seat = 71, { -0.05, -0.72, -0.14 }
+	wide.hips = { { 0, -0.95, 0.1 }, { 0.94, 0, 0.3 } }
+	wide.chest = { { -0.1, -0.97, -0.2 }, { 0.1, 0.3, 0.95 } }
+	wide.head = { { -0.1, -0.95, 0.1 }, { 0.6, 0, 0.75 } }
+	wide.larm = { { -0.1, -0.3, -0.95 }, { 0, -0.15, -0.99 } }
+	TRICKS[1].quad = wide
+end
+local rig = { index = {}, ped = nil, base = nil, now = nil, live = false }
+
+local function bone_list(p)
+	if rig.ped ~= p then
+		rig.ped, rig.index = p, {}
+		for k, name in BONES do
+			local i = ask("number", "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", p, vise.joaat(name))
+			if i == nil or i < 0 then
+				if k == "root" then
+					i = 0
+				else
+					log("bone missing: " .. name)
+					i = nil
+				end
+			end
+			rig.index[k] = i
+		end
+		rig.knuckle = {}
+		for hand, side in { rhand = "R", lhand = "L" } do
+			rig.knuckle[hand] = ask("number", "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", p, vise.joaat("SKEL_" .. side .. "_Finger20"))
+		end
+		rig.fingers = {}
+		for side in OPEN do
+			rig.fingers[side] = {}
+			for finger = 1, 4 do
+				for joint = 0, 2 do
+					local i = ask("number", "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", p, vise.joaat(string.format("SKEL_%s_Finger%d%d", side, finger, joint)))
+					if i ~= nil and i > 0 then
+						table.insert(rig.fingers[side], { i, joint })
+					end
+				end
+			end
+		end
+	end
+end
+
+local function bone_at(p, v, k, r, f, u)
+	local i = rig.index[k]
+	if i == nil then
+		return nil
+	end
+	local x, y, z = ask("number", "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", p, i)
+	local ox, oy, oz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", v, 0.0, 0.0, 0.0)
+	if x == nil or ox == nil then
+		return nil
+	end
+	local d = { x - ox, y - oy, z - oz }
+	return { dot(d, r), dot(d, f), dot(d, u) }
+end
+
+local function capture(p, v, r, f, u)
+	bone_list(p)
+	local inv = qinv(qmatrix(r, f, u))
+	local base = {}
+	for k in BONES do
+		local at = bone_at(p, v, k, r, f, u)
+		local a, b, c = ask("number", "ENTITY::_GET_WORLD_ROTATION_OF_ENTITY_BONE", "h,i32->v3", p, rig.index[k] or 0)
+		if at == nil or a == nil then
+			return nil
+		end
+		base[k] = { at = at, q = qmul(inv, qeuler(a, b, c)) }
+	end
+	for hand, i in rig.knuckle do
+		rig.index.tip = i
+		local tip = if i > 0 then bone_at(p, v, "tip", r, f, u) else nil
+		base[hand].tip = if tip then add(tip, base[hand].at, -1) else nil
+	end
+	rig.index.tip = nil
+	return base
+end
+
+local LIMBS = {
+	rarm = { "rarm", "rfore", "rhand", "spine2" }, larm = { "larm", "lfore", "lhand", "spine2" },
+	rleg = { "rthigh", "rcalf", "rfoot", "root" }, lleg = { "lthigh", "lcalf", "lfoot", "root" },
+}
+
+local PARENT = { spine0 = "root", spine2 = "spine0", neck = "spine2", head = "neck" }
+for _, l in LIMBS do
+	PARENT[l[1]], PARENT[l[2]], PARENT[l[3]] = l[4], l[1], l[2]
+end
+
+-- Free fingers open until they are almost straight: the bend is read on the middle finger, then corrected.
+local function open_fingers(p, side)
+	local at, turn = {}, {}
+	for n, name in { "Hand", "Finger20", "Finger21", "Finger22" } do
+		local i = ask("number", "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", p, vise.joaat("SKEL_" .. side .. "_" .. name))
+		if i == nil or i <= 0 then
+			return
+		end
+		local x, y, z = ask("number", "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", p, i)
+		local a, b, c = ask("number", "ENTITY::_GET_WORLD_ROTATION_OF_ENTITY_BONE", "h,i32->v3", p, i)
+		if x == nil or a == nil then
+			return
+		end
+		at[n], turn[n] = { x, y, z }, qturn(qeuler(a, b, c), { 0, 0, 1 })
+	end
+	rig.curl = rig.curl or {}
+	local c = rig.curl[side] or { 0, 0, 0 }
+	for n = 1, 2 do
+		local u, w = unit(add(at[n + 1], at[n], -1)), unit(add(at[n + 2], at[n + 1], -1))
+		local bent = math.deg(math.atan2(dot(cross(u, w), turn[n + 1]), dot(u, w))) -- closed is negative
+		c[n] = math.clamp(c[n] + math.clamp(-9 - bent, -20, 20) * 0.15, -20, 95)
+	end
+	c[3] = math.clamp(c[2] * 0.6, 0, 50)
+	rig.curl[side] = c
+end
+
+local FOLLOW = 0.12 -- how fast the trick follows the game's own movements, per frame; faster once it is in place (rig.calm)
+
+-- What the riding animation does under the trick, read back from the body itself.
+local function watch(p, v, r, f, u)
+	local seen = capture(p, v, r, f, u)
+	if seen == nil then
+		return false
+	end
+	local first = rig.own == nil
+	local follow = FOLLOW + 0.5 * (rig.calm or 0)
+	if first then
+		rig.own, rig.off = {}, {}
+	end
+	-- where the game itself puts the hips, without the trick
+	local seat = add(seen.root.at, rig.now.shift, -1)
+	rig.seat = if first then seat else add(rig.seat, add(seat, rig.seat, -1), follow)
+	for k, b in seen do
+		local up = if PARENT[k] then seen[PARENT[k]] else nil
+		local own = qmul(if up then qmul(qinv(up.q), b.q) else b.q, qinv(rig.now.q[k]))
+		local off = if up then qturn(qinv(up.q), add(b.at, up.at, -1)) else { 0, 0, 0 }
+		if first then
+			rig.own[k], rig.off[k] = own, off
+		else
+			local o, s = rig.own[k], 1
+			if o[1] * own[1] + o[2] * own[2] + o[3] * own[3] + o[4] * own[4] < 0 then
+				s = -1
+			end
+			rig.own[k] = qnorm({ o[1] + (own[1] * s - o[1]) * follow, o[2] + (own[2] * s - o[2]) * follow, o[3] + (own[3] * s - o[3]) * follow, o[4] + (own[4] * s - o[4]) * follow })
+			rig.off[k] = add(rig.off[k], add(off, rig.off[k], -1), follow)
+		end
+	end
+	return true
+end
+
+-- A hand on the bar can turn around it: where the wrist goes, and the turn (degrees).
+local function wrist(base, side)
+	local hand = base[LIMBS[side][3]]
+	local turn = if rig.grip then rig.grip[side] or 0 else 0
+	if hand.tip == nil or turn == 0 then
+		return hand.at, { 0, 0, 0, 1 }
+	end
+	local q = qaxis(1, 0, 0, turn)
+	local palm = add({ 0, 0, 0 }, hand.tip, 0.8)
+	return add(add(hand.at, palm), qturn(q, palm), -1), q
+end
+
+-- The distance really left between a hand and the bar is read on the body and taken back little by little.
+local function hold_tight(p, v, t, r, f, u)
+	rig.nudge = rig.nudge or {}
+	for _, side in { "rarm", "larm" } do
+		local n = rig.nudge[side] or { 0, 0, 0 }
+		local at = if t[side] == "hold" then bone_at(p, v, LIMBS[side][3], r, f, u) else nil
+		local miss = if at then add(wrist(rig.base, side), at, -1) else nil
+		if miss and len(miss) < 0.2 then
+			n = add(n, miss, 0.1)
+			local l = len(n)
+			if l > 0.12 then
+				n = add({ 0, 0, 0 }, n, 0.12 / l)
+			end
+		else -- still on its way, or free
+			n = add({ 0, 0, 0 }, n, 0.8)
+		end
+		rig.nudge[side] = n
+	end
+end
+
+-- Where every bone should point for a trick; pitch is the bike's angle over the ground.
+local function solve(base, t, pitch, off)
+	local P, at = {}, {}
+	local flat = qaxis(1, 0, 0, -math.deg(pitch))
+	local bars = add(add({ 0, 0, 0 }, base.rhand.at, 0.5), base.lhand.at, 0.5)
+	local shift = add(add(bars, t.seat), base.root.at, -1)
+	local function follow(k, anc)
+		at[k] = add(at[anc], qturn(qmul(P[anc], base[anc].q), off[k]))
+	end
+	local function aim(up, right)
+		up = unit(up)
+		right = unit(add(right, up, -dot(right, up)))
+		return qmatrix(right, { up[2] * right[3] - up[3] * right[2], up[3] * right[1] - up[1] * right[3], up[1] * right[2] - up[2] * right[1] }, up)
+	end
+	local hips = qmul(flat, aim(t.hips[1], t.hips[2]))
+	local mid = { (base.rarm.at[1] + base.larm.at[1]) / 2, (base.rarm.at[2] + base.larm.at[2]) / 2, (base.rarm.at[3] + base.larm.at[3]) / 2 }
+	local seated = aim(add(mid, base.spine0.at, -1), add(base.rarm.at, base.larm.at, -1))
+	local chest = qmul(qmul(flat, aim(t.chest[1], t.chest[2])), qinv(seated))
+	local side = if hips[1] * chest[1] + hips[2] * chest[2] + hips[3] * chest[3] + hips[4] * chest[4] < 0 then -1 else 1
+	local waist = qnorm({ hips[1] + chest[1] * side, hips[2] + chest[2] * side, hips[3] + chest[3] * side, hips[4] + chest[4] * side })
+	for _ = 1, 12 do
+		P.root = hips
+		at.root = add(base.root.at, shift)
+		P.spine0 = waist
+		follow("spine0", "root")
+		P.spine2 = chest
+		follow("spine2", "spine0")
+		local pull, most = nil, 0.001
+		-- a hand on the bars never lets go: the body comes closer instead
+		for _, side in { "rarm", "larm" } do
+			if t[side] == "hold" then
+				local l = LIMBS[side]
+				follow(l[1], "spine2")
+				local reach = (len(add(base[l[2]].at, base[l[1]].at, -1)) + len(add(base[l[3]].at, base[l[2]].at, -1))) * 0.965
+				local gap = add(wrist(base, side), at[l[1]], -1)
+				if len(gap) - reach > most then
+					pull, most = unit(gap), len(gap) - reach
+				end
+			end
+		end
+		if pull == nil then
+			break
+		end
+		if t.sway then
+			shift = add(shift, pull, most)
+		else
+			local plane = math.max(math.sqrt(pull[2] ^ 2 + pull[3] ^ 2), 0.3)
+			shift = add(shift, { 0, pull[2] / plane, pull[3] / plane }, most / plane)
+		end
+	end
+	for name, l in LIMBS do
+		local want = t[name]
+		local anc = l[4]
+		follow(l[1], anc)
+		local up = add(base[l[2]].at, base[l[1]].at, -1)
+		local low = add(base[l[3]].at, base[l[2]].at, -1)
+		local a, b = len(up), len(low)
+		local d1, d2
+		local target, turned = base[l[3]].at, { 0, 0, 0, 1 }
+		if want == "hold" and anc ~= "root" then
+			target, turned = wrist(base, name)
+			target = add(target, rig.nudge[name])
+		end
+		if want == "hold" then
+			local gap = add(target, at[l[1]], -1)
+			local d = math.clamp(len(gap), math.abs(a - b) + 0.02, (a + b) * 0.995)
+			local dir = unit(gap)
+			local along = (a * a + d * d - b * b) / (2 * d)
+			local out = math.sqrt(math.max(0, a * a - along * along))
+			-- the joint keeps bending the way it did on the seat
+			local knee = up
+			if anc == "root" then -- knees always bend towards the bars, a little outwards
+				knee = { if name == "rleg" then 0.35 else -0.35, 1, 0.25 }
+			else -- elbows drop behind and a little outwards
+				knee = qturn(flat, { if name == "rarm" then 0.45 else -0.45, -0.5, -0.7 })
+			end
+			local pole = add(knee, dir, -dot(knee, dir))
+			if len(pole) < 0.02 then
+				pole = { if at[l[1]][1] > 0 then 1 else -1, 0, 0 }
+			end
+			local joint = add(add({ 0, 0, 0 }, dir, along), unit(pole), out)
+			d1, d2 = joint, add(add({ 0, 0, 0 }, dir, d), joint, -1)
+		else
+			local hi, lo = want[1], want[2]
+			d1, d2 = qturn(flat, unit(hi)), qturn(flat, unit(lo))
+		end
+		P[l[1]] = qmul(qbetween(qturn(P[anc], up), d1), P[anc])
+		-- the elbow or knee is a hinge: the limb rolls until its hinge matches the bend, so it never twists
+		local hinge, bend = qturn(P[l[1]], cross(up, low)), cross(unit(d1), unit(d2))
+		if want == "hold" and len(bend) > 0.05 and len(hinge) > 0.05 * a * b then
+			hinge, bend = unit(hinge), unit(bend)
+			local axis = unit(d1)
+			local roll = math.deg(math.atan2(dot(cross(hinge, bend), axis), dot(hinge, bend)))
+			P[l[1]] = qmul(qaxis(axis[1], axis[2], axis[3], roll), P[l[1]])
+		end
+		at[l[2]] = add(at[l[1]], unit(d1), a)
+		P[l[2]] = qmul(qbetween(qturn(P[l[1]], low), d2), P[l[1]])
+		at[l[3]] = add(at[l[2]], unit(d2), b)
+		P[l[3]] = if want == "hold" then turned else P[l[2]]
+		if want == "hold" and anc ~= "root" then
+			local now, rest = math.atan2(d2[3], d2[2]), math.atan2(low[3], low[2])
+			local more = math.deg((now - rest + math.pi) % (2 * math.pi) - math.pi)
+			rig.grip = rig.grip or {}
+			local g = rig.grip[name] or 0
+			rig.grip[name] = g + (math.clamp(more, -12, 45) - g) * 0.12
+		end
+		local tip = base[l[3]].tip
+		if want ~= "hold" and tip then
+			P[l[3]] = qmul(qbetween(qturn(P[l[2]], tip), d2), P[l[2]])
+		end
+	end
+	P.head = qmul(flat, aim(t.head[1], t.head[2]))
+	local h = P.head
+	local way = if h[1] * chest[1] + h[2] * chest[2] + h[3] * chest[3] + h[4] * chest[4] < 0 then -1 else 1
+	P.neck = qnorm({ h[1] + chest[1] * way, h[2] + chest[2] * way, h[3] + chest[3] * way, h[4] + chest[4] * way })
+	local out = {}
+	for k, turn in P do
+		out[k] = qmul(turn, base[k].q)
+	end
+	return out, shift, at
+end
+
+-- The free hand looks for the real road: the arm stretches out a little until it touches.
+local function reach_road(p, t, dt)
+	if t == nil or not t.touch then
+		rig.dip, rig.settle, rig.gap = math.max(0, (rig.dip or 0) - 0.3 * dt), 0, nil
+		return
+	end
+	rig.settle = (rig.settle or 0) + dt
+	if rig.settle < 0.5 or rig.index.lhand == nil then
+		return
+	end
+	local x, y, z = ask("number", "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", p, rig.index.lhand)
+	if x == nil then
+		return
+	end
+	local out_z, out_n = buffer.create(16), buffer.create(32)
+	local ok, hit = call("MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD", "v3,buf,buf->b", x, y, z + 0.6, out_z, out_n)
+	if ok and hit == true then
+		local gap = z - buffer.readf32(out_z, 0) - 0.17
+		if math.abs(gap) < 0.8 then
+			rig.gap = gap
+			rig.dip = math.clamp((rig.dip or 0) + math.clamp(gap * 3, -0.3, 0.3) * dt, 0, 0.12)
+		end
+	end
+end
+
+local function pose_clear(p)
+	if rig.live then
+		pcall(vise.anim.pose.clear, p)
+	end
+	rig.live, rig.base, rig.now, rig.own, rig.off, rig.seat, rig.grip, rig.nudge = false, nil, nil, nil, nil, nil, nil, nil
+end
+
+local function pose(p, v, t, r, f, u, pitch, dt)
+	if t == nil and rig.now == nil then
+		return
+	end
+	if rig.base == nil then
+		rig.base = rig.rest or capture(p, v, r, f, u)
+		if rig.base == nil then
+			return
+		end
+		rig.curl = nil
+		rig.now = { shift = { 0, 0, 0 }, q = {} }
+		for k in BONES do
+			rig.now.q[k] = { 0, 0, 0, 1 }
+		end
+	end
+	-- soft while a trick comes in, then tight, so that the hands stay on the bar when the game moves the body
+	if rig.shown ~= t then
+		rig.shown, rig.since = t, 0
+	end
+	rig.since = (rig.since or 0) + dt
+	rig.calm = if t ~= nil then math.clamp((rig.since - 0.5) / 0.6, 0, 1) else 0
+	local goal, shift, at = {}, { 0, 0, 0 }, nil
+	if t ~= nil then
+		if not watch(p, v, r, f, u) then
+			return
+		end
+		hold_tight(p, v, t, r, f, u)
+		local turns
+		turns, shift, at = solve(rig.base, t, pitch, rig.off)
+		shift = add(at.root, rig.seat, -1)
+		for b, q in turns do
+			local up = if PARENT[b] then turns[PARENT[b]] else nil
+			goal[b] = qmul(qinv(rig.own[b]), if up then qmul(qinv(up), q) else q)
+		end
+	end
+	local k = 1 - math.exp(-(5.5 + 34.5 * rig.calm) * dt)
+	local far = len(rig.now.shift)
+	rig.now.shift = add(rig.now.shift, add(shift, rig.now.shift, -1), k)
+	local rows = {}
+	for b, q in rig.now.q do
+		local g = goal[b] or { 0, 0, 0, 1 }
+		local s = if q[1] * g[1] + q[2] * g[2] + q[3] * g[3] + q[4] * g[4] < 0 then -1 else 1
+		q = qnorm({ q[1] + (g[1] * s - q[1]) * k, q[2] + (g[2] * s - q[2]) * k, q[3] + (g[3] * s - q[3]) * k, q[4] + (g[4] * s - q[4]) * k })
+		rig.now.q[b] = q
+		far = math.max(far, 1 - math.abs(q[4]))
+		rows[rig.index[b]] = { rot = { x = q[1], y = q[2], z = q[3], w = q[4] } }
+	end
+	if t == nil and far < 0.003 then
+		pose_clear(p)
+		return
+	end
+	for side, arm in { R = "rarm", L = "larm" } do
+		local free = if t ~= nil and t[arm] ~= "hold" then 1 else 0
+		rig.now[side] = (rig.now[side] or 0) + (free - (rig.now[side] or 0)) * k
+		if free == 1 and rig.now[side] > 0.5 then
+			open_fingers(p, side)
+		end
+		if rig.now[side] > 0.01 then
+			for _, bone in rig.fingers[side] do
+				local curl = if rig.curl and rig.curl[side] then rig.curl[side][bone[2] + 1] else OPEN[side]
+				local q = qaxis(0, 0, 1, curl * rig.now[side])
+				rows[bone[1]] = { rot = { x = q[1], y = q[2], z = q[3], w = q[4] } }
+			end
+		end
+	end
+	if (rig.dip or 0) > 0.002 and rig.off then
+		for _, b in { "lfore", "lhand" } do
+			local d = add({ 0, 0, 0 }, unit(rig.off[b]), rig.dip / 2)
+			rows[rig.index[b]].pos = { x = d[1], y = d[2], z = d[3] }
+		end
+	end
+	local s = rig.now.shift
+	rows[rig.index.root].pos = { x = s[1], y = s[2], z = s[3] }
+	local list = {}
+	for b, row in rows do
+		row.bone = b
+		table.insert(list, row)
+	end
+	local ok, done, why = pcall(vise.anim.pose.set_many, p, list, { weight = 1.0, additive = true, ttl_ms = 400 })
+	if (not ok or not done) and not refused.pose then
+		refused.pose = true
+		log("pose refused: " .. tostring(done) .. " " .. tostring(why))
+	end
+	rig.live = true
+end
+
+local st = { on = false, want = 0.0, bike = nil, trick = 0, sum = 0.0 }
+
+local function steady(p, on)
+	call("PED::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE", "h,i32->", p, if on then 1 else 0)
+end
+
+local function finish(why, p)
+	if p ~= nil then
+		steady(p, false)
+		if why ~= "landed" then
+			pose_clear(p)
+		end
+	end
+	st.on, st.want, st.bike, st.trick, st.sum = false, 0.0, nil, 0, 0.0
+end
+
+local function steering()
+	local s = 0.0
+	local ok, axis = pcall(vise.input.pad_axis, "LX")
+	if ok and type(axis) == "number" then
+		s = -axis
+	end
+	for key, way in { A = 1, Q = 1, LEFT = 1, D = -1, RIGHT = -1 } do
+		local fine, down = pcall(vise.input.is_down, key)
+		if fine and down then
+			s = way
+		end
+	end
+	return math.clamp(s, -1, 1)
+end
+
+local function toggle(p)
+	if st.on then
+		st.on = false
+		return
+	end
+	local v = my_bike(p)
+	if v == nil then
+		return
+	end
+	local speed = ask("number", "ENTITY::GET_ENTITY_SPEED", "h->f32", v) or 0.0
+	if speed < MIN_SPEED then
+		return
+	end
+	if not rig.live then
+		local r, f, u = axes(v)
+		rig.rest = if r then capture(p, v, r, f, u) else nil
+	end
+	st.on, st.bike = true, v
+	st.quad = quads[ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", v) or ""] == true
+	steady(p, true)
+end
+
+local function next_trick(n)
+	if not st.on then
+		return
+	end
+	st.trick = n or (st.trick + 1) % (#TRICKS + 1)
+end
+
+local function ride(p, dt)
+	local v = st.bike
+	if v == nil then
+		local b = if rig.live then my_bike(p) else nil
+		if b then
+			local r, f, u = axes(b)
+			if r then
+				pose(p, b, nil, r, f, u, 0, dt)
+			end
+		elseif rig.live then
+			pose_clear(p)
+		end
+		return
+	end
+	if my_bike(p) ~= v then
+		finish("off the bike", p)
+		return
+	end
+	local r, f, u = axes(v)
+	if r == nil then
+		finish("no axes", p)
+		return
+	end
+	local vx, vy, vz = ask("number", "ENTITY::GET_ENTITY_VELOCITY", "h->v3", v)
+	vx, vy, vz = vx or 0.0, vy or 0.0, vz or 0.0
+	local flat = math.sqrt(vx * vx + vy * vy)
+	if flat < 1.2 then
+		st.on = false
+	end
+	local slope = if flat > 3 then math.clamp(math.atan2(vz, flat), -0.4, 0.4) else 0.0
+	-- past the vertical the nose points backwards: the up axis tells it
+	local pitch = math.atan2(f[3], u[3])
+	local t = if st.on then TRICKS[st.trick] else nil
+	if t and st.quad and t.quad then
+		t = t.quad
+	end
+	local goal = if st.on then math.rad(if t then t.angle else ANGLE) else 0.0
+	pcall(reach_road, p, t, dt)
+	pose(p, v, t, r, f, u, pitch, dt)
+	st.want += math.clamp(goal - st.want, -DROP * dt, LIFT * dt)
+	if not st.on and pitch - slope < 0.1 then
+		finish("landed", p)
+		return
+	end
+	local turn = steering()
+	local miss = st.want + slope - pitch
+	st.sum = math.clamp(st.sum + miss * dt * 8.0, -1.2, 1.2)
+	local rate_p = math.clamp(miss * 9.0 + st.sum, -4.0, 4.0)
+	local rate_r = math.clamp((r[3] - turn * 0.12) * 6.0, -3.0, 3.0)
+	-- leaning a raised bike also swings its nose: that part is taken back, so it turns the right way at once
+	local yaw = turn * STEER - f[3] * rate_r
+	call("ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", v,
+		r[1] * rate_p + f[1] * rate_r, r[2] * rate_p + f[2] * rate_r, r[3] * rate_p + f[3] * rate_r + yaw)
+end
+
+local held = {}
+local function fresh(name, now)
+	local was = held[name]
+	held[name] = now
+	return now and not was
+end
+local function key(name)
+	local ok, d = pcall(vise.input.is_down, name)
+	return ok and d == true
+end
+local function pad(name)
+	local ok, d = pcall(vise.input.pad_is_down, name)
+	return ok and d == true
+end
+
+local press, long = nil, false
+
+vise.on_tick(function(dt)
+	dt = math.clamp(dt, 0.001, 0.1)
+	clock += dt
+	local p = ask("string", "PLAYER::PLAYER_PED_ID", "->h")
+	if not valid(p) then
+		return
+	end
+	if fresh("up", key(KEY_UP)) then
+		toggle(p)
+	end
+	if fresh("trick", key(KEY_TRICK)) then
+		next_trick()
+	end
+	-- one button on the pad: a tap goes up or on to the next trick, a long press comes down
+	if pad("DPAD_RIGHT") then
+		press = (press or 0.0) + dt
+		if press >= 0.45 and not long then
+			long = true
+			if st.on then
+				toggle(p)
+			end
+		end
+	elseif press ~= nil then
+		if not long then
+			if st.on then
+				next_trick()
+			else
+				toggle(p)
+			end
+		end
+		press, long = nil, false
+	end
+	local ok, why = pcall(ride, p, dt)
+	if not ok then
+		log("fault: " .. tostring(why))
+		finish("fault", p)
+	end
+end)
+
+log(MOD .. " " .. VERSION .. " loaded")
+pcall(vise.storage.set, "version", VERSION)
+
+vise.on_unload(function()
+	pcall(vise.anim.pose.clear_all)
+end)
