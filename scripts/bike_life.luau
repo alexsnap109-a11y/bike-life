@@ -2,7 +2,7 @@
 -- X : leve ou repose la roue avant.  Y : figure suivante.
 -- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue.
 
-local VERSION = "0.5"
+local VERSION = "0.4"
 local MOD = "Bike Life by ekiy"
 
 local KEY_UP = "X"
@@ -11,7 +11,6 @@ local ANGLE = 58 -- hauteur de la roue arriere, en degres
 local MIN_SPEED = 2.5 -- m/s : il faut rouler un peu
 local LIFT = 2.2 -- vitesse a laquelle la roue monte (rad/s)
 local DROP = 1.3 -- vitesse a laquelle elle redescend
-local CROUCH = "auto" -- figures debout : true = accroupi (pantalons larges), false = debout, "auto" = debout pour Jason seulement
 local STEER = 0.9 -- virage pendant la roue arriere (rad/s)
 
 local clock = 0.0
@@ -216,14 +215,6 @@ do
 	wide.larm = { { -0.1, -0.3, -0.95 }, { 0, -0.15, -0.99 } }
 	TRICKS[1].quad = wide
 end
--- The game keeps loose trousers where the seated legs would be : crouched, with the feet on the pegs, they still fit.
-TRICKS[3].crouch = { name = "Accroupi sur la moto", angle = 70, seat = { 0, -0.5, 0.06 },
-	hips = { { 0, -0.05, 1 }, { 1, 0, 0 } }, chest = { { 0, 0.12, 0.99 }, { 1, 0, 0 } }, head = { { 0, -0.35, 0.94 }, { 1, 0, 0 } },
-	rarm = "hold", larm = "hold", rleg = "hold", lleg = "hold" }
-TRICKS[6].crouch = { name = "Accroupi, une main", angle = 70, seat = { 0, -0.5, 0.06 },
-	hips = { { 0, -0.1, 1 }, { 1, 0, 0 } }, chest = { { -0.05, 0, 1 }, { 0.95, -0.25, 0 } }, head = { { -0.1, -0.3, 0.94 }, { 1, 0, 0 } },
-	rarm = "hold", larm = { { -0.8, -0.25, 0.3 }, { -0.75, -0.1, 0.65 } }, rleg = "hold", lleg = "hold" }
-local JASON = "0xFBF1DAE41545B75D"
 local rig = { index = {}, ped = nil, base = nil, now = nil, live = false }
 
 local function bone_list(p)
@@ -397,30 +388,12 @@ local function hold_tight(p, v, t, r, f, u)
 	end
 end
 
--- The tricks were set on Jason : lengths of his thigh and calf, in metres. Every other body is compared to his.
-local THIGH, CALF = 0.458, 0.436
-
--- Standing tricks : how far the hips move so that the feet land where Jason's do, whatever the length of the legs.
-local function leg_room(base, t)
-	local room = { 0, 0, 0 }
-	for _, side in { "rleg", "lleg" } do
-		local want, l = t[side], LIMBS[side]
-		if type(want) == "table" then
-			local a = len(add(base[l[2]].at, base[l[1]].at, -1))
-			local b = len(add(base[l[3]].at, base[l[2]].at, -1))
-			room = add(room, unit(want[1]), (THIGH - a) / 2)
-			room = add(room, unit(want[2]), (CALF - b) / 2)
-		end
-	end
-	return room
-end
-
 -- Where every bone should point for a trick; pitch is the bike's angle over the ground.
 local function solve(base, t, pitch, off)
 	local P, at = {}, {}
 	local flat = qaxis(1, 0, 0, -math.deg(pitch))
 	local bars = add(add({ 0, 0, 0 }, base.rhand.at, 0.5), base.lhand.at, 0.5)
-	local shift = add(add(add(bars, t.seat), qturn(flat, leg_room(base, t))), base.root.at, -1)
+	local shift = add(add(bars, t.seat), base.root.at, -1)
 	local function follow(k, anc)
 		at[k] = add(at[anc], qturn(qmul(P[anc], base[anc].q), off[k]))
 	end
@@ -564,7 +537,7 @@ end
 
 local function pose_clear(p)
 	if rig.live then
-		pcall(vise.anim.pose.clear, if valid(rig.ped) then rig.ped else p)
+		pcall(vise.anim.pose.clear, p)
 	end
 	rig.live, rig.base, rig.now, rig.own, rig.off, rig.seat, rig.grip, rig.nudge = false, nil, nil, nil, nil, nil, nil, nil
 end
@@ -703,9 +676,8 @@ local function toggle(p)
 		local r, f, u = axes(v)
 		rig.rest = if r then capture(p, v, r, f, u) else nil
 	end
-	st.on, st.bike, st.rider = true, v, p
+	st.on, st.bike = true, v
 	st.quad = quads[ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", v) or ""] == true
-	st.crouch = CROUCH == true or (CROUCH == "auto" and string.upper(ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", p) or "") ~= string.upper(JASON))
 	steady(p, true)
 end
 
@@ -730,13 +702,6 @@ local function ride(p, dt)
 		end
 		return
 	end
-	if p ~= st.rider then -- another character was taken over in the middle of a trick
-		if valid(st.rider) then
-			steady(st.rider, false)
-		end
-		finish("other character", p)
-		return
-	end
 	if my_bike(p) ~= v then
 		finish("off the bike", p)
 		return
@@ -758,8 +723,6 @@ local function ride(p, dt)
 	local t = if st.on then TRICKS[st.trick] else nil
 	if t and st.quad and t.quad then
 		t = t.quad
-	elseif t and st.crouch and t.crouch then
-		t = t.crouch
 	end
 	local goal = if st.on then math.rad(if t then t.angle else ANGLE) else 0.0
 	pcall(reach_road, p, t, dt)
