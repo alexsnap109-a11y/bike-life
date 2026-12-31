@@ -1,17 +1,27 @@
 -- Bike Life by ekiy : roues arriere et figures a moto ou en quad.
--- X : leve ou repose la roue avant.  Y : figure suivante.
--- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue.
+-- X : leve ou repose la roue avant.  Y : figure suivante.  C : swerve (coup de guidon a gauche puis a droite, maintenir pour enchainer).
+-- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue. Fleche gauche : swerve.
 
-local VERSION = "0.4"
+local VERSION = "0.6"
 local MOD = "Bike Life by ekiy"
 
 local KEY_UP = "X"
 local KEY_TRICK = "Y"
+local KEY_SWERVE = "C"
+local PAD_SWERVE = "DPAD_LEFT"
 local ANGLE = 58 -- hauteur de la roue arriere, en degres
 local MIN_SPEED = 2.5 -- m/s : il faut rouler un peu
 local LIFT = 2.2 -- vitesse a laquelle la roue monte (rad/s)
 local DROP = 1.3 -- vitesse a laquelle elle redescend
-local STEER = 0.9 -- virage pendant la roue arriere (rad/s)
+local CROUCH = true -- "auto" = Lucia et Jason restent assis, seuls leurs bras bougent (vetements et cheveux restent en place), les autres bougent tout le corps ; false = tout le corps pour tous, true = tous assis
+local GEAR_DROP = false -- true = retrograder repose la roue avant
+local CLOTHES = false -- true (avec CROUCH = false) = Lucia enleve sa veste et met une casquette pendant les figures, puis se rhabille
+local CAP = "0x44E21C90C62B1D1B" -- la casquette
+local STEER = 1.7 -- virage pendant la roue arriere a basse vitesse (rad/s)
+local STEER_FAST = 1.1 -- le meme virage a haute vitesse
+local GRIP = 18 -- entre les deux : force du virage (m/s2)
+local SWERVE = 2.2 -- force du swerve (rad/s)
+local SWERVE_TIME = 0.75 -- duree d'un ecart, en secondes
 
 local clock = 0.0
 local function log(m)
@@ -215,6 +225,24 @@ do
 	wide.larm = { { -0.1, -0.3, -0.95 }, { 0, -0.15, -0.99 } }
 	TRICKS[1].quad = wide
 end
+-- The game computes loose clothes and hair on its own seated pose, and they stay there when a trick moves the body:
+-- the jacket tears open. With "sit" the body stays as the game puts it, and only the free arms move.
+TRICKS[1].crouch = { name = "Main vers le sol", sit = true, angle = 64, larm = { { -0.4, -0.3, -0.87 }, { -0.2, -0.25, -0.95 } } }
+TRICKS[2].crouch = { name = "Sans les mains", sit = true, angle = 62, rarm = { { 0.76, -0.2, -0.62 }, { 0.84, -0.1, -0.53 } }, larm = { { -0.76, -0.2, -0.62 }, { -0.84, -0.1, -0.53 } } }
+TRICKS[3].crouch = { name = "Bras en l'air", sit = true, angle = 62, rarm = { { 0.6, 0.1, 0.79 }, { 0.35, 0.15, 0.92 } }, larm = { { -0.6, 0.1, 0.79 }, { -0.35, 0.15, 0.92 } } }
+TRICKS[4].crouch = { name = "Bras ecartes", sit = true, angle = 66, rarm = { { 0.97, -0.15, 0.15 }, { 0.98, -0.05, 0.2 } }, larm = { { -0.97, -0.15, 0.15 }, { -0.98, -0.05, 0.2 } } }
+TRICKS[5].crouch = { name = "Une main", sit = true, angle = 64, larm = { { -0.32, 0.12, -0.94 }, { -0.2, 0.36, -0.91 } } }
+TRICKS[6].crouch = { name = "Poing en l'air", sit = true, angle = 68, larm = { { -0.55, 0.1, 0.83 }, { -0.15, 0.15, 0.98 } } }
+for _, t in TRICKS do
+	for _, side in { "rarm", "larm", "rleg", "lleg" } do
+		t.crouch[side] = t.crouch[side] or "hold"
+	end
+	t.crouch.seat, t.crouch.hips, t.crouch.chest, t.crouch.head = t.seat, t.hips, t.chest, t.head
+end
+local LUCIA = "0x6B13B6B43F959856"
+local SEATED = { [LUCIA] = true, ["0xFBF1DAE41545B75D"] = true } -- Lucia, Jason
+local LOOSE = { [0xB82D0DBA] = true, [0x864B03AE] = true } -- jackets, hair
+local HAT = 0x9925C067
 local rig = { index = {}, ped = nil, base = nil, now = nil, live = false }
 
 local function bone_list(p)
@@ -291,6 +319,7 @@ local LIMBS = {
 	rleg = { "rthigh", "rcalf", "rfoot", "root" }, lleg = { "lthigh", "lcalf", "lfoot", "root" },
 }
 
+local ARM_IK = { larm = 3, rarm = 4 }
 local PARENT = { spine0 = "root", spine2 = "spine0", neck = "spine2", head = "neck" }
 for _, l in LIMBS do
 	PARENT[l[1]], PARENT[l[2]], PARENT[l[3]] = l[4], l[1], l[2]
@@ -388,12 +417,31 @@ local function hold_tight(p, v, t, r, f, u)
 	end
 end
 
+-- The tricks were set on Jason : lengths of his thigh and calf, in metres. Every other body is compared to his.
+local THIGH, CALF = 0.458, 0.436
+
+-- Standing tricks : how far the hips move so that the feet land where Jason's do, whatever the length of the legs.
+local function leg_room(base, t)
+	local room = { 0, 0, 0 }
+	for _, side in { "rleg", "lleg" } do
+		local want, l = t[side], LIMBS[side]
+		if type(want) == "table" then
+			local a = len(add(base[l[2]].at, base[l[1]].at, -1))
+			local b = len(add(base[l[3]].at, base[l[2]].at, -1))
+			room = add(room, unit(want[1]), (THIGH - a) / 2)
+			room = add(room, unit(want[2]), (CALF - b) / 2)
+		end
+	end
+	return room
+end
+
 -- Where every bone should point for a trick; pitch is the bike's angle over the ground.
 local function solve(base, t, pitch, off)
 	local P, at = {}, {}
 	local flat = qaxis(1, 0, 0, -math.deg(pitch))
 	local bars = add(add({ 0, 0, 0 }, base.rhand.at, 0.5), base.lhand.at, 0.5)
-	local shift = add(add(bars, t.seat), base.root.at, -1)
+	local still = { 0, 0, 0, 1 }
+	local shift = if t.sit then { 0, 0, 0 } else add(add(add(bars, t.seat), qturn(flat, leg_room(base, t))), base.root.at, -1)
 	local function follow(k, anc)
 		at[k] = add(at[anc], qturn(qmul(P[anc], base[anc].q), off[k]))
 	end
@@ -407,6 +455,9 @@ local function solve(base, t, pitch, off)
 	local seated = aim(add(mid, base.spine0.at, -1), add(base.rarm.at, base.larm.at, -1))
 	local chest = qmul(qmul(flat, aim(t.chest[1], t.chest[2])), qinv(seated))
 	local side = if hips[1] * chest[1] + hips[2] * chest[2] + hips[3] * chest[3] + hips[4] * chest[4] < 0 then -1 else 1
+	if t.sit then
+		hips, chest, side = still, still, 1
+	end
 	local waist = qnorm({ hips[1] + chest[1] * side, hips[2] + chest[2] * side, hips[3] + chest[3] * side, hips[4] + chest[4] * side })
 	for _ = 1, 12 do
 		P.root = hips
@@ -499,7 +550,7 @@ local function solve(base, t, pitch, off)
 			P[l[3]] = qmul(qbetween(qturn(P[l[2]], tip), d2), P[l[2]])
 		end
 	end
-	P.head = qmul(flat, aim(t.head[1], t.head[2]))
+	P.head = if t.sit then still else qmul(flat, aim(t.head[1], t.head[2]))
 	local h = P.head
 	local way = if h[1] * chest[1] + h[2] * chest[2] + h[3] * chest[3] + h[4] * chest[4] < 0 then -1 else 1
 	P.neck = qnorm({ h[1] + chest[1] * way, h[2] + chest[2] * way, h[3] + chest[3] * way, h[4] + chest[4] * way })
@@ -537,7 +588,7 @@ end
 
 local function pose_clear(p)
 	if rig.live then
-		pcall(vise.anim.pose.clear, p)
+		pcall(vise.anim.pose.clear, if valid(rig.ped) then rig.ped else p)
 	end
 	rig.live, rig.base, rig.now, rig.own, rig.off, rig.seat, rig.grip, rig.nudge = false, nil, nil, nil, nil, nil, nil, nil
 end
@@ -563,7 +614,7 @@ local function pose(p, v, t, r, f, u, pitch, dt)
 	end
 	rig.since = (rig.since or 0) + dt
 	rig.calm = if t ~= nil then math.clamp((rig.since - 0.5) / 0.6, 0, 1) else 0
-	local goal, shift, at = {}, { 0, 0, 0 }, nil
+	local goal, shift, at, hands = {}, { 0, 0, 0 }, nil, {}
 	if t ~= nil then
 		if not watch(p, v, r, f, u) then
 			return
@@ -575,6 +626,14 @@ local function pose(p, v, t, r, f, u, pitch, dt)
 		for b, q in turns do
 			local up = if PARENT[b] then turns[PARENT[b]] else nil
 			goal[b] = qmul(qinv(rig.own[b]), if up then qmul(qinv(up), q) else q)
+		end
+		if t.sit then -- the body is left to the game, and so are the arms: it is only told where the free hands go
+			for name in ARM_IK do
+				if t[name] ~= "hold" then
+					hands[name] = at[LIMBS[name][3]]
+				end
+			end
+			goal, shift = {}, { 0, 0, 0 }
 		end
 	end
 	local k = 1 - math.exp(-(5.5 + 34.5 * rig.calm) * dt)
@@ -588,6 +647,22 @@ local function pose(p, v, t, r, f, u, pitch, dt)
 		rig.now.q[b] = q
 		far = math.max(far, 1 - math.abs(q[4]))
 		rows[rig.index[b]] = { rot = { x = q[1], y = q[2], z = q[3], w = q[4] } }
+	end
+	-- the game moves these arms itself, so the sleeves come along; the hands start from the bar and go back to it
+	rig.now.hands = rig.now.hands or {}
+	for name, id in ARM_IK do
+		local rest = rig.base[LIMBS[name][3]].at
+		local now, to = rig.now.hands[name], hands[name]
+		if to ~= nil or now ~= nil then
+			now = add(now or rest, add(to or rest, now or rest, -1), 1 - math.exp(-(if to then 6 else 9) * dt))
+			if to == nil and len(add(now, rest, -1)) < 0.06 then
+				rig.now.hands[name] = nil
+			else
+				rig.now.hands[name] = now
+				call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", p, id, v, 0, now[1], now[2], now[3], 0, 150, 200)
+				far = 1
+			end
+		end
 	end
 	if t == nil and far < 0.003 then
 		pose_clear(p)
@@ -634,7 +709,52 @@ local function steady(p, on)
 	call("PED::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE", "h,i32->", p, if on then 1 else 0)
 end
 
+-- With the front wheel up the game stays in the gear it was in, against the rev limiter: the gears are changed here.
+local function gears(v, flat, dt)
+	local rev = ask("number", "0xC69FD0AC27EBDCDC", "h->f32", v)
+	if rev == nil then
+		return
+	end
+	if st.gear == nil then
+		st.gears = ask("number", "VEHICLE::_GET_NUM_AVAILABLE_VEHICLE_GEARS", "h->i32", v) or 0
+		if st.gears < 2 then
+			return
+		end
+		st.gear, st.wait = 1, 0.4
+		local ratio = rev / math.max(flat * 3.6, 1) -- turns of the engine per km/h: first is about 180 on a small bike
+		if flat > 4 and ratio < 140 then
+			st.gear = if ratio > 95 then 2 elseif ratio > 65 then 3 else 4
+		end
+		st.gear = math.min(st.gear, st.gears)
+	end
+	st.wait = math.max((st.wait or 0) - dt, 0)
+	if st.wait > 0 then
+		return
+	end
+	local want = st.gear
+	if rev > 7100 and st.gear < st.gears then
+		want = st.gear + 1
+	elseif rev < 3400 and st.gear > 1 then
+		want = st.gear - 1
+	end
+	if want ~= st.gear then
+		if GEAR_DROP and want < st.gear then -- engine braking: the front wheel comes back down
+			st.on = false
+		end
+		st.gear, st.wait = want, 0.6
+		call("VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR", "h,i32,i32->", v, want - 1, want - 1) -- the game counts them from 0
+		pcall(vise.storage.set, "gear", want)
+	end
+end
+
+local function gears_back(v)
+	if st.gear ~= nil and valid(v) then
+		call("VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR", "h,i32,i32->", v, st.gears - 1, 0)
+	end
+	st.gear, st.wait = nil, nil
+end
 local function finish(why, p)
+	gears_back(st.bike)
 	if p ~= nil then
 		steady(p, false)
 		if why ~= "landed" then
@@ -642,6 +762,40 @@ local function finish(why, p)
 		end
 	end
 	st.on, st.want, st.bike, st.trick, st.sum = false, 0.0, nil, 0, 0.0
+	st.turn, st.swerve, st.nose, st.push, st.climb = 0.0, nil, nil, 0.0, 0.0
+end
+
+-- A swerve is a swing out to one side and back, then the same to the other: the heading ends where it began.
+-- It always finishes both sides, and goes on while the button is held.
+local function swerving(dt, speed, side, held)
+	if st.swerve == nil then
+		if not held then
+			return nil
+		end
+		st.swerve, st.side = 0.0, if side < -0.3 then -1 else 1
+	end
+	st.swerve += dt / SWERVE_TIME
+	if st.swerve >= 2 then
+		if not held then
+			st.swerve = nil
+			return nil
+		end
+		st.swerve -= 2
+	end
+	local way = if st.swerve < 1 then st.side else -st.side
+	return way * math.sin(st.swerve % 1 * 2 * math.pi) * math.clamp(18 / math.max(speed, 1), STEER_FAST, SWERVE)
+end
+
+-- The bike goes where its nose points: without this the back wheel slides on straight ahead.
+local function carve(v, r, vx, vy, vz, dt)
+	local nose, way = math.atan2(r[1], -r[2]), math.atan2(vy, vx)
+	local off = (nose - way + math.pi) % (2 * math.pi) - math.pi
+	if math.abs(off) > 1.0 then -- sliding or going backwards: left to the game
+		return
+	end
+	local a = math.clamp(off, -3.0 * dt, 3.0 * dt)
+	local c, s = math.cos(a), math.sin(a)
+	call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, vx * c - vy * s, vx * s + vy * c, vz)
 end
 
 local function steering()
@@ -657,6 +811,23 @@ local function steering()
 		end
 	end
 	return math.clamp(s, -1, 1)
+end
+
+-- Braking puts the front wheel down: the game's own brake control, or the usual key and trigger.
+local function braking()
+	for _, c in { "INPUT_VEH_BRAKE", "INPUT_VEH_HANDBRAKE" } do
+		if ask("boolean", "PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, vise.joaat(c)) == true then
+			return true
+		end
+	end
+	for _, k in { "S", "DOWN", "SPACE" } do
+		local ok, down = pcall(vise.input.is_down, k)
+		if ok and down == true then
+			return true
+		end
+	end
+	local ok, lt = pcall(vise.input.pad_axis, "LT")
+	return ok and type(lt) == "number" and lt > 0.3
 end
 
 local function toggle(p)
@@ -676,8 +847,9 @@ local function toggle(p)
 		local r, f, u = axes(v)
 		rig.rest = if r then capture(p, v, r, f, u) else nil
 	end
-	st.on, st.bike = true, v
+	st.on, st.bike, st.rider = true, v, p
 	st.quad = quads[ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", v) or ""] == true
+	st.crouch = CROUCH == true or (CROUCH == "auto" and SEATED[string.gsub(string.upper(ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", p) or ""), "^0X", "0x")] == true)
 	steady(p, true)
 end
 
@@ -688,7 +860,7 @@ local function next_trick(n)
 	st.trick = n or (st.trick + 1) % (#TRICKS + 1)
 end
 
-local function ride(p, dt)
+local function ride(p, dt, swerve)
 	local v = st.bike
 	if v == nil then
 		local b = if rig.live then my_bike(p) else nil
@@ -700,6 +872,13 @@ local function ride(p, dt)
 		elseif rig.live then
 			pose_clear(p)
 		end
+		return
+	end
+	if p ~= st.rider then -- another character was taken over in the middle of a trick
+		if valid(st.rider) then
+			steady(st.rider, false)
+		end
+		finish("other character", p)
 		return
 	end
 	if my_bike(p) ~= v then
@@ -714,35 +893,170 @@ local function ride(p, dt)
 	local vx, vy, vz = ask("number", "ENTITY::GET_ENTITY_VELOCITY", "h->v3", v)
 	vx, vy, vz = vx or 0.0, vy or 0.0, vz or 0.0
 	local flat = math.sqrt(vx * vx + vy * vy)
-	if flat < 1.2 then
+	if flat < 1.2 or braking() then
 		st.on = false
+	end
+	if st.on and not st.quad then
+		gears(v, flat, dt)
 	end
 	local slope = if flat > 3 then math.clamp(math.atan2(vz, flat), -0.4, 0.4) else 0.0
 	-- past the vertical the nose points backwards: the up axis tells it
 	local pitch = math.atan2(f[3], u[3])
 	local t = if st.on then TRICKS[st.trick] else nil
-	if t and st.quad and t.quad then
+	if t and st.crouch and t.crouch then
+		t = t.crouch
+	elseif t and st.quad and t.quad then
 		t = t.quad
 	end
 	local goal = if st.on then math.rad(if t then t.angle else ANGLE) else 0.0
 	pcall(reach_road, p, t, dt)
 	pose(p, v, t, r, f, u, pitch, dt)
+	if st.on and st.crouch and rig.rest and math.deg(pitch) > (if rig.fix then 45 else 56) then
+		-- up on the back wheel the hands slip off the grips: the aim is corrected until the hand is really on the bar
+		rig.fix = rig.fix or {}
+		for name, id in ARM_IK do
+			local hand = LIMBS[name][3]
+			local free = rig.now and rig.now.hands and rig.now.hands[name]
+			local seen = if free then nil else bone_at(p, v, hand, r, f, u)
+			if seen then
+				local at = rig.rest[hand].at
+				local fix = add(rig.fix[name] or { if name == "rarm" then -0.35 else 0.35, -0.17, 0.06 }, add(at, seen, -1), 1 - math.exp(-10 * dt))
+				for n = 1, 3 do
+					fix[n] = math.clamp(fix[n], -0.45, 0.45)
+				end
+				rig.fix[name] = fix
+				call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", p, id, v, 0, at[1] + fix[1], at[2] + fix[2], at[3] + fix[3], 0, 150, 200)
+			end
+		end
+	else
+		rig.fix = nil
+	end
 	st.want += math.clamp(goal - st.want, -DROP * dt, LIFT * dt)
 	if not st.on and pitch - slope < 0.1 then
 		finish("landed", p)
 		return
 	end
-	local turn = steering()
+	st.climb = (st.climb or 0) + (vz - (st.climb or 0)) * (1 - math.exp(-dt / 0.8))
+	local side = steering()
+	st.turn = (st.turn or 0) + (side - (st.turn or 0)) * (1 - math.exp(-9 * dt))
+	local spin = st.turn * math.clamp(GRIP / math.max(flat, 1), STEER_FAST, STEER)
+	spin = swerving(dt, flat, side, swerve and st.on) or spin
 	local miss = st.want + slope - pitch
 	st.sum = math.clamp(st.sum + miss * dt * 8.0, -1.2, 1.2)
 	local rate_p = math.clamp(miss * 9.0 + st.sum, -4.0, 4.0)
-	local rate_r = math.clamp((r[3] - turn * 0.12) * 6.0, -3.0, 3.0)
+	local rate_r = math.clamp((r[3] - math.clamp(spin * flat * 0.015, -0.2, 0.2)) * 6.0, -3.0, 3.0)
 	-- leaning a raised bike also swings its nose: that part is taken back, so it turns the right way at once
-	local yaw = turn * STEER - f[3] * rate_r
+	-- The back tyre holds the turn back: the turn really made is measured, and what is missing is added.
+	local nose = math.atan2(r[2], r[1])
+	local made = if st.nose then ((nose - st.nose + math.pi) % (2 * math.pi) - math.pi) / dt else 0.0
+	st.nose = nose
+	st.push = math.clamp((st.push or 0) + (spin - made) * 5 * dt, -2.5, 2.5)
+	local yaw = spin + st.push - f[3] * rate_r
 	call("ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", v,
 		r[1] * rate_p + f[1] * rate_r, r[2] * rate_p + f[2] * rate_r, r[3] * rate_p + f[3] * rate_r + yaw)
+	if math.abs(spin) > 0.05 and flat > 2 then
+		carve(v, r, vx, vy, math.min(vz, math.max(st.climb, 0)), dt) -- never faster upwards than the road: a small hop would grow at every frame
+	end
 end
 
+-- Loose jackets and hair are simulated by the game at the seated place and tear off when the body moves.
+-- For the time of a wheelie Lucia rides without them, with a cap on; her own outfit is copied first and put back after.
+local wear = {}
+local function outfit(p)
+	local set = ask("number", "MISC::_REQUEST_OUTFIT_COLLECTION", "->u32")
+	if set == nil then
+		return nil
+	end
+	if ask("boolean", "MISC::_COPY_PED_OUTFIT_TO_COLLECTION", "h,u32->b", p, set) ~= true then
+		call("MISC::_RELEASE_OUTFIT_COLLECTION", "u32->", set)
+		return nil
+	end
+	return set
+end
+local function put_on(p, set)
+	local look = ask("string", "MISC::_GET_APPEARANCE_OF_OUTFIT_COLLECTION", "u32->h", set)
+	if look == nil or ask("boolean", "MISC::_HAS_OUTFIT_REQUEST_LOADED", "h->b", look) ~= true then
+		return false
+	end
+	call("INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED", "h,h,b->b", p, look, false)
+	return true
+end
+local function pieces(p)
+	local out = {}
+	local ok, at = pcall(vise.native.call, "PED::_GET_EQUIPPED_ITEM_KIT_DATA_FOR_PED", "h->u64", p)
+	local fine, head = pcall(vise.memory.read, if ok then at else nil, 0x28)
+	local count = if fine and head then buffer.readu32(head, 8) else 0
+	if count > 0 and count <= 64 then
+		local good, data = pcall(vise.memory.read, at, 0x28 + count * 16)
+		if good and data then
+			for i = 0, count - 1 do
+				table.insert(out, { buffer.readu32(data, 0x28 + i * 16), buffer.readu32(data, 0x30 + i * 16) })
+			end
+		end
+	end
+	return out
+end
+local function undress(p)
+	local worn = pieces(p)
+	if #worn == 0 then
+		return
+	end
+	local own = outfit(p)
+	local set = if own then outfit(p) else nil
+	if set == nil then
+		if own then
+			call("MISC::_RELEASE_OUTFIT_COLLECTION", "u32->", own)
+		end
+		return
+	end
+	local hat = false
+	for _, piece in worn do
+		if LOOSE[piece[2]] then
+			call("MISC::_REMOVE_OUTFIT_COLLECTION_ITEM", "u32,u32->b", set, piece[1])
+		end
+		hat = hat or piece[2] == HAT
+	end
+	if not hat then
+		call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "u32,u64->b", set, CAP)
+	end
+	call("VISE::_LOAD_OUTFIT_COLLECTION", "u32->b", own)
+	call("VISE::_LOAD_OUTFIT_COLLECTION", "u32->b", set)
+	wear = { ped = p, own = own, set = set, wait = 0.0, down = 0.0 }
+end
+local function redress()
+	if wear.own ~= nil and valid(wear.ped) and wear.set == nil and not put_on(wear.ped, wear.own) then
+		return false
+	end
+	for _, set in { wear.own or false, wear.set or false } do
+		if set then
+			call("MISC::_RELEASE_OUTFIT_COLLECTION", "u32->", set)
+		end
+	end
+	wear = {}
+	return true
+end
+local function clothes(p, up, dt)
+	if wear.ped == nil then
+		if up and CLOTHES and CROUCH == false and string.upper(ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", p) or "") == string.upper(LUCIA) then
+			undress(p)
+		end
+		return
+	end
+	if wear.set ~= nil then -- the riding outfit is still loading
+		wear.wait += dt
+		if put_on(wear.ped, wear.set) then
+			call("MISC::_RELEASE_OUTFIT_COLLECTION", "u32->", wear.set)
+			wear.set = nil
+		elseif wear.wait > 6 then
+			redress()
+		end
+		return
+	end
+	wear.down = if up and p == wear.ped then 0 else wear.down + dt
+	if wear.down > 1.2 then
+		redress()
+	end
+end
 local held = {}
 local function fresh(name, now)
 	local was = held[name]
@@ -792,11 +1106,12 @@ vise.on_tick(function(dt)
 		end
 		press, long = nil, false
 	end
-	local ok, why = pcall(ride, p, dt)
+	local ok, why = pcall(ride, p, dt, key(KEY_SWERVE) or pad(PAD_SWERVE))
 	if not ok then
 		log("fault: " .. tostring(why))
 		finish("fault", p)
 	end
+	clothes(p, st.on or rig.live, dt)
 end)
 
 log(MOD .. " " .. VERSION .. " loaded")
@@ -804,4 +1119,5 @@ pcall(vise.storage.set, "version", VERSION)
 
 vise.on_unload(function()
 	pcall(vise.anim.pose.clear_all)
+	pcall(redress)
 end)
