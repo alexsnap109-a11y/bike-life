@@ -1,20 +1,21 @@
-BIKE LIFE by ekiy  -  version 0.4
-Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter)
+﻿BIKE LIFE by ekiy  -  version 0.6
+Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter, VODKA)
 ======================================================================
 
 CE QU'IL FAUT
 -------------
-- LarpMoreBetter (mod testé avec la version 0.9.1)
-- VISE, le chargeur de mods (testé avec la version 1.2.0)
-  avec les scripts Luau activés
+- LarpMoreBetter ou VODKA (la 0.6 a été testée sur LarpMoreBetter ;
+  sur VODKA, c'est la version 0.5 qui a été testée)
+- VISE, le chargeur de mods (testé avec la version 1.2.0,
+  il faut au moins la 0.9.7), avec les scripts Luau activés
 Bike Life ne contient pas VISE : il doit déjà être installé.
 
 
 INSTALLATION
 ------------
-1. Ouvre le dossier de LarpMoreBetter, celui où se trouve larp.exe.
-2. Ouvre le dossier "scripts" (avec VISE, il est à côté de larp.exe).
-3. Mets le fichier bike_life.luau dedans.
+1. Ouvre le dossier du jeu, celui où se trouve larp.exe (ou vodka.exe).
+2. Ouvre le dossier "scripts" (avec VISE, il est juste à côté).
+3. Mets le fichier bike_life.luau dedans (remplace l'ancien).
 4. Lance le jeu, charge ta partie et monte sur une moto ou un quad.
 
 Pour l'enlever : supprime bike_life.luau du dossier "scripts".
@@ -25,24 +26,37 @@ LES TOUCHES
 Clavier
   X         lever / reposer la roue avant
   Y         figure suivante
+  C         swerve (maintenir pour enchaîner)
 
 Manette
   Flèche droite             lever la roue, puis figure suivante
   Flèche droite maintenue   reposer la roue
+  Flèche gauche             swerve
 
 Il faut rouler un peu pour lever la roue.
+Tu peux tourner pendant la roue arrière.
 
 
 LES FIGURES
 -----------
-1. Main au sol            une main sur le guidon, l'autre frôle la route
-2. Sans les mains         les deux bras écartés
-3. Debout sur l'arrière   debout à l'arrière, les mains au guidon
-4. Couché en arrière      le corps penché loin derrière
-5. Une main               un bras qui pend
-6. Jambe en arrière       debout, une jambe tendue derrière
+1. Main au sol       un bras tendu vers la route
+2. Sans les mains    les deux bras écartés
+3. Bras en l'air     les deux bras levés
+4. Bras ouverts      les deux bras grands ouverts
+5. Une main          un bras qui pend
+6. Un bras levé      une main au guidon, l'autre en l'air
 
-Tu peux tourner pendant la roue arrière.
+Le personnage reste assis et seuls ses bras bougent : c'est ce qui
+évite les bugs de vêtements et de cheveux.
+
+
+NOUVEAU DANS LA 0.6
+-------------------
+- Swerve avec C ou flèche gauche
+- Virages pendant la roue arrière améliorés
+- Les bras restent dans les manches
+- Les vêtements et les cheveux ne se déforment plus
+- La main reste sur la poignée pendant les figures à une main
 
 
 CHANGER LES RÉGLAGES
@@ -50,22 +64,22 @@ CHANGER LES RÉGLAGES
 Ouvre bike_life.luau avec le Bloc-notes. Les réglages sont tout en haut :
     local KEY_UP = "X"       touche pour lever la roue
     local KEY_TRICK = "Y"    touche pour changer de figure
+    local KEY_SWERVE = "C"   touche pour le swerve
     local ANGLE = 58         hauteur de la roue arrière, en degrés
 
 
 CE QUI N'EST PAS PARFAIT
 ------------------------
-- Les positions ont été réglées sur une moto cross et sur le quad
-  Verus. Sur un autre modèle, les mains ou les pieds peuvent être
-  un peu décalés.
-- Sur une route en pente ou abîmée, la main peut ne pas toucher le sol.
-- Les virages très serrés n'ont pas été testés.
+- Testé sur une moto cross et sur le quad Verus. Sur un autre modèle,
+  les mains peuvent être un peu décalées.
+- Testé avec Jason et Lucia. Les autres personnages n'ont pas été
+  retestés dans la 0.6.
 - Les touches de la manette ont été peu testées.
-- Le mod n'a pas été testé en coop.
+- Pas testé en coop ni sur les serveurs RP.
 
 
 SI ÇA NE MARCHE PAS
 -------------------
 - Rien ne se passe avec X : vérifie que VISE est installé, que le
   fichier est bien dans "scripts" et que tu roules, puis relance le jeu.
-- Un autre mod utilise X ou Y : change les touches (voir plus haut).
+- Un autre mod utilise X, Y ou C : change les touches (voir plus haut).
