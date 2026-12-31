@@ -1,4 +1,4 @@
-﻿BIKE LIFE by ekiy  -  version 0.6
+﻿BIKE LIFE by ekiy  -  version 0.6.1
 Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter, VODKA)
 ======================================================================
 
@@ -50,6 +50,12 @@ Le personnage reste assis et seuls ses bras bougent : c'est ce qui
 évite les bugs de vêtements et de cheveux.
 
 
+NOUVEAU DANS LA 0.6.1
+---------------------
+- Recharger le mod en pleine roue arrière ne bloque plus la vitesse
+- La figure s'arrête si le personnage meurt
+
+
 NOUVEAU DANS LA 0.6
 -------------------
 - Swerve avec C ou flèche gauche
@@ -75,6 +81,7 @@ CE QUI N'EST PAS PARFAIT
 - Testé avec Jason et Lucia. Les autres personnages n'ont pas été
   retestés dans la 0.6.
 - Les touches de la manette ont été peu testées.
+- Le frein doit reposer la roue : ce point n'a pas été vérifié.
 - Pas testé en coop ni sur les serveurs RP.
 
 
