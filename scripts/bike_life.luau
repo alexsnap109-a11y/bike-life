@@ -2,7 +2,7 @@
 -- X : leve ou repose la roue avant.  Y : figure suivante.  C : swerve (coup de guidon a gauche puis a droite, maintenir pour enchainer).
 -- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue. Fleche gauche : swerve.
 
-local VERSION = "0.6"
+local VERSION = "0.6.1"
 local MOD = "Bike Life by ekiy"
 
 local KEY_UP = "X"
@@ -881,7 +881,7 @@ local function ride(p, dt, swerve)
 		finish("other character", p)
 		return
 	end
-	if my_bike(p) ~= v then
+	if my_bike(p) ~= v or ask("boolean", "ENTITY::IS_ENTITY_DEAD", "h->b", p) == true then
 		finish("off the bike", p)
 		return
 	end
@@ -1118,6 +1118,10 @@ log(MOD .. " " .. VERSION .. " loaded")
 pcall(vise.storage.set, "version", VERSION)
 
 vise.on_unload(function()
+	pcall(gears_back, st.bike)
+	if st.bike ~= nil and valid(st.rider) then
+		pcall(steady, st.rider, false)
+	end
 	pcall(vise.anim.pose.clear_all)
 	pcall(redress)
 end)
