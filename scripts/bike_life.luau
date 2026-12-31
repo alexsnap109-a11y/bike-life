@@ -3,7 +3,7 @@
 -- Frein + F (manette : frein + triangle, ou Y) : la moto pile et le pilote passe par-dessus le guidon en salto.
 -- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue. Fleche gauche : swerve.
 
-local VERSION = "0.7"
+local VERSION = "0.7.1"
 local MOD = "Bike Life by ekiy"
 
 local KEY_UP = "X"
@@ -1077,6 +1077,29 @@ local function ground(x, y, z)
 	local ok, hit = call("MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD", "v3,buf,buf->b", x, y, z, out_z, out_n)
 	return if ok and hit == true then buffer.readf32(out_z, 0) else nil
 end
+-- Is there room to go over? Walls, vehicles, people, a low ceiling or a drop in front: the rider stays on the bike.
+local WALLS, THINGS = 1 + 16 + 256, 1 + 2 + 4 + 8 + 16 + 64 + 256
+local ray_hit, ray_at, ray_way, ray_who = buffer.create(16), buffer.create(16), buffer.create(16), buffer.create(16)
+local function blocked(v, a, b, what)
+	local ok, id = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", a[1], a[2], a[3], b[1], b[2], b[3], what, v, 4)
+	if not ok or type(id) ~= "number" or id == 0 then return false end
+	buffer.fill(ray_hit, 0, 0)
+	local fine, state = call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,i32->i32", id, ray_hit, ray_at, ray_way, ray_who, 0)
+	return fine and state == 2 and buffer.readu8(ray_hit, 0) ~= 0
+end
+local FLIP_ROOM = 0.45 -- free space kept past the landing (m)
+local function flip_room(m, fx, fy)
+	local b, far = m.bar, FLIP_FAR + FLIP_ROOM
+	if m.floor < b[3] - 2.2 then return "drop" end
+	for _, side in { 0, -0.3, 0.3 } do
+		local x, y = b[1] + fy * side, b[2] - fx * side
+		for _, h in { { -0.35, 0.5 }, { 0.05, 1.0 }, { 0.5, 1.6 } } do -- height at the bar, height above the road where it lands
+			if blocked(m.v, { x + fx * 0.1, y + fy * 0.1, b[3] + h[1] }, { x + fx * far, y + fy * far, m.floor + h[2] }, THINGS) then return "front" end
+		end
+	end
+	if blocked(m.v, { b[1] + fx * 0.2, b[2] + fy * 0.2, b[3] + 0.4 }, { b[1] + fx * 0.2, b[2] + fy * 0.2, b[3] + 1.6 }, WALLS) then return "ceiling" end
+	return nil
+end
 local function flip_end(p)
 	local m = flip
 	flip = nil
@@ -1105,6 +1128,13 @@ local function flip_start(p, slow)
 	local _, _, u = axes(v)
 	local grips = capture(p, v, r, f, u)
 	if grips == nil then return end
+	-- a wall within the braking distance: plain braking, no flip
+	local gx, gy, gz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", v, 0, grips.rhand.at[2], grips.rhand.at[3])
+	local far = speed * FLIP_STOP * 0.5 + FLIP_FAR + FLIP_ROOM
+	if gx ~= nil and blocked(v, { gx, gy, gz }, { gx + f[1] * far, gy + f[2] * far, gz + f[3] * far }, WALLS) then
+		log("flip refused: wall")
+		return
+	end
 	flip = { p = p, v = v, grips = grips, t = 0, speed = speed, h = math.atan2(-f[1], f[2]) }
 end
 -- For the whole flight the body is posed bone by bone from the seated pose it starts in: the game goes through
@@ -1287,6 +1317,12 @@ local function flip_ride(p, dt)
 		if x == nil or bx == nil then flip_end(p) return end
 		m.bar = { bx, by, bz }
 		m.floor = ground(bx + fx * FLIP_FAR, by + fy * FLIP_FAR, bz + 0.6) or bz - 1.1
+		local why = flip_room(m, fx, fy)
+		if why ~= nil then -- the bike has stopped and the rider stays on it
+			log("flip refused: " .. why)
+			flip_end(p)
+			return
+		end
 		if not flip_seat(p, m) then flip_end(p) return end
 		local br, bf, bu = axes(m.v)
 		if br == nil then flip_end(p) return end
