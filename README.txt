@@ -109,3 +109,31 @@ SI ÇA NE MARCHE PAS
 - Rien ne se passe avec X : vérifie que VISE est installé, que le
   fichier est bien dans "scripts" et que tu roules, puis relance le jeu.
 - Un autre mod utilise X, Y ou C : change les touches (voir plus haut).
+
+
+CODE SOURCE / SOURCE CODE
+-------------------------
+Tout le code est lisible dans scripts/bike_life.luau.
+https://github.com/alexsnap109-a11y/bike-life/blob/main/scripts/bike_life.luau
+
+
+CRÉDITS / CREDITS
+-----------------
+- ekiy : idée, choix, tests en jeu et publication
+  (idea, direction, in-game testing and release)
+- Claude, l'IA d'Anthropic : code écrit avec son aide
+  (Anthropic's AI: the code was written with its help)
+- VISE : le chargeur de scripts, fait par ses propres auteurs, non inclus
+  (the script loader, made by its own authors, not included)
+- LarpMoreBetter et VODKA : les versions PC utilisées pour les tests,
+  non incluses (the PC builds used for testing, not included)
+- Rockstar Games : motos, quads et personnages viennent du jeu, aucun
+  fichier du jeu n'est inclus (bikes, quads and characters come from the
+  game, no game files are included)
+Aucun code ni fichier d'un autre mod n'est inclus.
+(No code or files from other mods are included.)
+
+
+CONTACT
+-------
+Discord: eki2312
