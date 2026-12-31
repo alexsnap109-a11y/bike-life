@@ -1,19 +1,20 @@
-BIKE LIFE by ekiy  -  version 0.4
-Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter)
+BIKE LIFE by ekiy  -  version 0.5
+Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter, VODKA)
 ======================================================================
 
 CE QU'IL FAUT
 -------------
-- LarpMoreBetter (mod testé avec la version 0.9.1)
-- VISE, le chargeur de mods (testé avec la version 1.2.0)
+- LarpMoreBetter (testé en 0.9.1) ou VODKA (testé en 0.9.0)
+- VISE, le chargeur de mods (testé avec la version 1.2.0,
+  il faut au moins la 0.9.7)
   avec les scripts Luau activés
 Bike Life ne contient pas VISE : il doit déjà être installé.
 
 
 INSTALLATION
 ------------
-1. Ouvre le dossier de LarpMoreBetter, celui où se trouve larp.exe.
-2. Ouvre le dossier "scripts" (avec VISE, il est à côté de larp.exe).
+1. Ouvre le dossier du jeu, celui où se trouve larp.exe (ou vodka.exe).
+2. Ouvre le dossier "scripts" (avec VISE, il est juste à côté).
 3. Mets le fichier bike_life.luau dedans.
 4. Lance le jeu, charge ta partie et monte sur une moto ou un quad.
 
@@ -42,6 +43,9 @@ LES FIGURES
 5. Une main               un bras qui pend
 6. Jambe en arrière       debout, une jambe tendue derrière
 
+Avec un autre personnage que Jason, les figures 3 et 6 se font accroupi :
+debout, les pantalons larges se déforment.
+
 Tu peux tourner pendant la roue arrière.
 
 
@@ -51,6 +55,7 @@ Ouvre bike_life.luau avec le Bloc-notes. Les réglages sont tout en haut :
     local KEY_UP = "X"       touche pour lever la roue
     local KEY_TRICK = "Y"    touche pour changer de figure
     local ANGLE = 58         hauteur de la roue arrière, en degrés
+    local CROUCH = "auto"    figures 3 et 6 : true = accroupi, false = debout
 
 
 CE QUI N'EST PAS PARFAIT
@@ -62,6 +67,9 @@ CE QUI N'EST PAS PARFAIT
 - Les virages très serrés n'ont pas été testés.
 - Les touches de la manette ont été peu testées.
 - Le mod n'a pas été testé en coop.
+- Avec un haut large, un trou peut se voir dans le dos quand le
+  personnage se penche en arrière.
+- Si Jason porte un pantalon large, mets CROUCH = true.
 
 
 SI ÇA NE MARCHE PAS
