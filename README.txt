@@ -1,10 +1,10 @@
-BIKE LIFE by ekiy  -  version 0.7
+BIKE LIFE by ekiy  -  version 0.7.1
 Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter, VODKA)
 ======================================================================
 
 CE QU'IL FAUT
 -------------
-- LarpMoreBetter ou VODKA (la 0.7 a été testée sur LarpMoreBetter ;
+- LarpMoreBetter ou VODKA (la 0.7.1 a été testée sur LarpMoreBetter ;
   sur VODKA, c'est la version 0.5 qui a été testée)
 - VISE, le chargeur de mods (testé avec la version 1.2.0,
   il faut au moins la 0.9.7), avec les scripts Luau activés
@@ -58,8 +58,15 @@ Roule à plus de 15 km/h environ, puis appuie sur le frein et F en même
 temps (frein + triangle ou Y à la manette). La moto s'arrête, le
 personnage passe par-dessus le guidon et retombe debout devant.
 En roue arrière, la roue redescend d'abord.
-Garde de la place devant : le salto ne détecte pas les murs.
+S'il y a un mur, un véhicule ou un autre obstacle juste devant, la moto
+freine et le personnage reste dessus.
 À l'arrêt ou presque, F et triangle font descendre normalement.
+
+
+NOUVEAU DANS LA 0.7.1
+---------------------
+- Le salto ne part plus quand un obstacle est juste devant : la moto
+  freine et le personnage reste dessus
 
 
 NOUVEAU DANS LA 0.7
@@ -100,7 +107,9 @@ CE QUI N'EST PAS PARFAIT
   retestés dans la 0.6.
 - Les touches de la manette ont été peu testées.
 - Le frein doit reposer la roue : ce point n'a pas été vérifié.
-- Salto : ne détecte pas les murs ni les voitures devant.
+- Salto : la détection des obstacles a été testée avec Lucia, devant une
+  glissière et une moto en travers, à petite vitesse. Pas encore testée
+  avec Jason, en quad, à grande vitesse ou devant un vide.
 - Pas testé en coop ni sur les serveurs RP.
 
 
