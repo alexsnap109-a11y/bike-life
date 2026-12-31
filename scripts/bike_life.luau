@@ -1,14 +1,17 @@
 -- Bike Life by ekiy : roues arriere et figures a moto ou en quad.
 -- X : leve ou repose la roue avant.  Y : figure suivante.  C : swerve (coup de guidon a gauche puis a droite, maintenir pour enchainer).
+-- Frein + F (manette : frein + triangle, ou Y) : la moto pile et le pilote passe par-dessus le guidon en salto.
 -- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue. Fleche gauche : swerve.
 
-local VERSION = "0.6.1"
+local VERSION = "0.7"
 local MOD = "Bike Life by ekiy"
 
 local KEY_UP = "X"
 local KEY_TRICK = "Y"
 local KEY_SWERVE = "C"
 local PAD_SWERVE = "DPAD_LEFT"
+local KEY_FLIP = "F" -- avec le frein : salto par-dessus le guidon
+local PAD_FLIP = "TRIANGLE" -- avec le frein (Y sur une manette Xbox)
 local ANGLE = 58 -- hauteur de la roue arriere, en degres
 local MIN_SPEED = 2.5 -- m/s : il faut rouler un peu
 local LIFT = 2.2 -- vitesse a laquelle la roue monte (rad/s)
@@ -1057,6 +1060,309 @@ local function clothes(p, up, dt)
 		redress()
 	end
 end
+-- Over the bars: the bike stops dead, the rider goes over the front in a somersault and lands on the feet.
+local FLIP_STOP, FLIP_AIR, FLIP_UP = 0.32, 0.72, 0.62 -- seconds: braking, in the air, standing back up
+-- the way over, in moments: shoulders in front of and above the handlebar (m), turn of the body, hips, knees, back (degrees)
+local FLIP_WAY = {
+	{ 0.24, -0.02, 0.36, 118, 80, 75, 30 },
+	{ 0.5, 0.33, 0.12, 188, 18, 20, 5 },
+	{ 0.75, 0.5, 0.2, 278, 50, 45, 20 },
+}
+local FLIP_FAR = 1.45 -- where it lands, in front of the handlebar (m)
+local FLIP_LAND = { 353, 28, 40, 14 } -- the feet touch the road
+local FLIP_DEEP = { 356, 42, 62, 26 } -- the knees have taken the landing
+local flip, flip_wait, flip_slow = nil, nil, 1
+local function ground(x, y, z)
+	local out_z, out_n = buffer.create(16), buffer.create(32)
+	local ok, hit = call("MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD", "v3,buf,buf->b", x, y, z, out_z, out_n)
+	return if ok and hit == true then buffer.readf32(out_z, 0) else nil
+end
+local function flip_end(p)
+	local m = flip
+	flip = nil
+	if m == nil then return end
+	if valid(m.v) then
+		call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", m.v, false)
+	end
+	if valid(m.p) then
+		pcall(vise.anim.pose.clear, m.p)
+		call("ENTITY::SET_ENTITY_COLLISION", "h,b,b->", m.p, true, true)
+		call("PED::SET_PED_CAN_RAGDOLL", "h,b->", m.p, true)
+		call("PED::SET_PED_LEG_IK_MODE", "h,i32->", m.p, 2)
+	end
+end
+local FLIP_SPEED = 4 -- m/s; slower than that, brake and exit is the game's normal way off
+local function flip_start(p, slow)
+	local v = my_bike(p)
+	if flip ~= nil or v == nil then return end
+	if st.bike ~= nil or rig.live then -- in a wheelie: the front wheel comes down first
+		st.on, flip_wait = false, 2.5
+		return
+	end
+	local r, f = axes(v)
+	local speed = ask("number", "ENTITY::GET_ENTITY_SPEED", "h->f32", v) or 0
+	if r == nil or speed < (if slow then 0.5 else FLIP_SPEED) then return end
+	local _, _, u = axes(v)
+	local grips = capture(p, v, r, f, u)
+	if grips == nil then return end
+	flip = { p = p, v = v, grips = grips, t = 0, speed = speed, h = math.atan2(-f[1], f[2]) }
+end
+-- For the whole flight the body is posed bone by bone from the seated pose it starts in: the game goes through
+-- its own sitting, standing and falling moves meanwhile, and none of them may show.
+local FLIP_BONES = { -- bone, its parent, the bone it points to
+	{ "SKEL_Pelvis", "root" }, { "SKEL_Spine_Root", "root" },
+	{ "SKEL_Spine0", "SKEL_Spine_Root", "SKEL_Spine1" }, { "SKEL_Spine1", "SKEL_Spine0", "SKEL_Spine2" }, { "SKEL_Spine2", "SKEL_Spine1", "SKEL_Spine3" },
+	{ "SKEL_Spine3", "SKEL_Spine2", "SKEL_Spine4" }, { "SKEL_Spine4", "SKEL_Spine3", "SKEL_Spine5" }, { "SKEL_Spine5", "SKEL_Spine4", "SKEL_Neck0" },
+	{ "SKEL_Neck0", "SKEL_Spine5" }, { "SKEL_Neck1", "SKEL_Neck0" }, { "SKEL_Neck2", "SKEL_Neck1" }, { "SKEL_Head", "SKEL_Neck2" },
+	{ "SKEL_R_Clavicle", "SKEL_Spine5" }, { "SKEL_L_Clavicle", "SKEL_Spine5" },
+	{ "SKEL_R_Thigh", "SKEL_Pelvis", "SKEL_R_Calf" }, { "SKEL_R_Calf", "SKEL_R_Thigh", "SKEL_R_Foot" }, { "SKEL_R_Foot", "SKEL_R_Calf" },
+	{ "SKEL_L_Thigh", "SKEL_Pelvis", "SKEL_L_Calf" }, { "SKEL_L_Calf", "SKEL_L_Thigh", "SKEL_L_Foot" }, { "SKEL_L_Foot", "SKEL_L_Calf" },
+	{ "SKEL_R_UpperArm", "SKEL_R_Clavicle", "SKEL_R_Forearm" }, { "SKEL_R_Forearm", "SKEL_R_UpperArm", "SKEL_R_Hand" }, { "SKEL_R_Hand", "SKEL_R_Forearm" },
+	{ "SKEL_L_UpperArm", "SKEL_L_Clavicle", "SKEL_L_Forearm" }, { "SKEL_L_Forearm", "SKEL_L_UpperArm", "SKEL_L_Hand" }, { "SKEL_L_Hand", "SKEL_L_Forearm" },
+}
+local FLIP_STAND = { 0, -0.03, 0.04 } -- the root bone of somebody standing, from the middle of the body
+local function smooth(k)
+	k = math.clamp(k, 0, 1)
+	return k * k * (3 - 2 * k)
+end
+local function between(a, b, k)
+	local o = if a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4] < 0 then -k else k
+	return qnorm({ a[1] * (1 - k) + b[1] * o, a[2] * (1 - k) + b[2] * o, a[3] * (1 - k) + b[3] * o, a[4] * (1 - k) + b[4] * o })
+end
+local function flip_read(p, m, name, inv, r, f, u, ox, oy, oz)
+	local i = m.index[name]
+	local x, y, z = ask("number", "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", p, i)
+	local a, b, c = ask("number", "ENTITY::_GET_WORLD_ROTATION_OF_ENTITY_BONE", "h,i32->v3", p, i)
+	if x == nil or a == nil then return nil end
+	local d = { x - ox, y - oy, z - oz }
+	return { at = { dot(d, r), dot(d, f), dot(d, u) }, q = qmul(inv, qeuler(a, b, c)) }
+end
+-- the seated pose: how each bone sits on its parent, and which way it points
+local function flip_seat(p, m)
+	local r, f, u = axes(p)
+	local ox, oy, oz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", p, 0.0, 0.0, 0.0)
+	if r == nil or ox == nil then return false end
+	local inv, seen = qinv(qmatrix(r, f, u)), {}
+	m.index = { root = 0 }
+	seen.root = flip_read(p, m, "root", inv, r, f, u, ox, oy, oz)
+	for _, b in FLIP_BONES do
+		local i = ask("number", "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", p, vise.joaat(b[1]))
+		if i == nil or i < 0 then
+			log("bone missing: " .. b[1])
+			return false
+		end
+		m.index[b[1]] = i
+		seen[b[1]] = flip_read(p, m, b[1], inv, r, f, u, ox, oy, oz)
+	end
+	m.rest, m.along, m.from, m.last, m.seen = {}, {}, {}, {}, seen
+	for _, b in FLIP_BONES do
+		local s = seen[b[1]]
+		if s == nil or seen.root == nil then return false end
+		if b[2] then m.rest[b[1]], m.from[b[1]] = qmul(qinv(seen[b[2]].q), s.q), qturn(qinv(seen[b[2]].q), add(s.at, seen[b[2]].at, -1)) end
+		if b[3] then m.along[b[1]] = qturn(qinv(s.q), add(seen[b[3]].at, s.at, -1)) end
+	end
+	m.thigh, m.calf = len(m.along.SKEL_R_Thigh), len(m.along.SKEL_R_Calf)
+	return true
+end
+-- where the hips are when the feet stand still on the road: how far back, how much lower than standing
+local function flip_legs(m, hip, knee, tilt)
+	local a, b = math.rad(hip - tilt), math.rad(hip - knee - tilt)
+	return m.thigh * math.sin(a) + m.calf * math.sin(b), m.thigh * (1 - math.cos(a)) + m.calf * (1 - math.cos(b))
+end
+local function flip_body(p, m, s, c, shift, tilt, arms, flat, hold, place)
+	local hip, knee, back = c[1], c[2], c[3]
+	local lean_q = qaxis(1, 0, 0, -tilt)
+	local function lean(deg, side, down)
+		local a = math.rad(deg)
+		return qturn(lean_q, { side, math.sin(a), down * math.cos(a) })
+	end
+	local want = {
+		SKEL_R_Thigh = lean(hip, 0.1, -1), SKEL_R_Calf = lean(hip - knee, 0.04, -1),
+		SKEL_L_Thigh = lean(hip, -0.1, -1), SKEL_L_Calf = lean(hip - knee, -0.04, -1),
+		SKEL_R_UpperArm = qturn(lean_q, { 0.45, 0.55, -0.7 }), SKEL_R_Forearm = qturn(lean_q, { 0.15, 0.85, -0.3 }),
+		SKEL_L_UpperArm = qturn(lean_q, { -0.45, 0.55, -0.7 }), SKEL_L_Forearm = qturn(lean_q, { -0.15, 0.85, -0.3 }),
+	}
+	for n = 0, 5 do want["SKEL_Spine" .. n] = lean(back * (0.5 + 0.1 * n), 0, 1) end
+	local inn = smooth(s / 0.22)
+	local still = { 0, 0, 0, 1 }
+	local root = qmul(lean_q, between(m.seen.root.q, still, smooth(s / 0.4)))
+	local at = add(m.seen.root.at, add(FLIP_STAND, m.seen.root.at, -1), smooth(s / 0.4))
+	at = add(at, shift)
+	local world = { root = root }
+	local list = { { bone = 0, rot = { x = root[1], y = root[2], z = root[3], w = root[4] }, pos = { x = at[1], y = at[2], z = at[3] } } }
+	-- the hands hold the bar: shoulder, elbow and wrist are worked out from where the bar is seen from the body
+	local spot, reach = { root = at }, {}
+	if place then
+		local a = math.rad(place[4])
+		local fx, fy = -math.sin(m.h), math.cos(m.h)
+		local r, f, u = { fy, -fx, 0 }, { fx * math.cos(a), fy * math.cos(a), -math.sin(a) }, { fx * math.sin(a), fy * math.sin(a), math.cos(a) }
+		local inv = qinv(qmatrix(r, f, u))
+		for side, g in m.bars do
+			local d = add(g.at, place, -1)
+			reach[side] = { at = { dot(d, r), dot(d, f), dot(d, u) }, q = qmul(inv, g.q) }
+		end
+	end
+	local function hold_bar(side, name)
+		local T, S = reach[side].at, spot["SKEL_" .. side .. "_UpperArm"]
+		local one, two = len(m.along["SKEL_" .. side .. "_UpperArm"]), len(m.along["SKEL_" .. side .. "_Forearm"])
+		local line = add(T, S, -1)
+		local d = math.clamp(len(line), 0.12, (one + two) * 0.995)
+		local n = unit(line)
+		local out = if side == "R" then 1 else -1
+		local seat = add(m.seen["SKEL_" .. side .. "_Forearm"].at, m.seen["SKEL_" .. side .. "_UpperArm"].at, -1)
+		local pole = add({ 0, 0, 0 }, unit(add(seat, n, -dot(seat, n))), 1 - inn)
+		pole = add(pole, { out, 0.15, -0.35 }, inn)
+		pole = unit(add(pole, n, -dot(pole, n)))
+		local x = (one * one - two * two + d * d) / (2 * d)
+		local h = math.sqrt(math.max(0, one * one - x * x))
+		local elbow = add(add(S, n, x), pole, h)
+		return if string.find(name, "Upper") then add(elbow, S, -1) else add(add(S, n, d), spot[name], -1)
+	end
+	for _, b in FLIP_BONES do
+		local name, up = b[1], b[2]
+		local side = string.match(name, "SKEL_(%a)_")
+		local part = if string.find(name, "Hand") then "hand" elseif string.find(string.lower(name), "arm") then "arm" else nil
+		local q = qmul(world[up], m.rest[name])
+		spot[name] = add(spot[up], qturn(world[up], m.from[name]))
+		if part and reach[side] then
+			if part == "arm" then
+				q = qmul(qbetween(qturn(q, m.along[name]), hold_bar(side, name)), q)
+			else -- the wrist stays on the grip as far as it can bend
+				local g = reach[side].q
+				local bend = 2 * math.deg(math.acos(math.clamp(math.abs(q[1] * g[1] + q[2] * g[2] + q[3] * g[3] + q[4] * g[4]), 0, 1)))
+				q = between(q, g, math.min(1, 65 / math.max(bend, 1)))
+			end
+			m.last[name] = qmul(qinv(world[up]), q)
+		elseif part then -- let go: from the bar to the arms held out in front
+			if want[name] then
+				q = qmul(qbetween(qturn(q, m.along[name]), want[name]), q)
+			end
+			q = qmul(world[up], between(m.last[name] or m.rest[name], qmul(qinv(world[up]), q), arms))
+		elseif want[name] then
+			q = between(q, qmul(qbetween(qturn(q, m.along[name]), want[name]), q), inn)
+		elseif flat > 0 and string.find(name, "Foot") then -- the soles lie flat on the road, as they did on the pegs
+			q = between(q, qmul(qaxis(1, 0, 0, m.lean or 0), m.seen[name].q), flat)
+		end
+		world[name] = q
+		local g = qmul(qinv(world[up]), q)
+		table.insert(list, { bone = m.index[name], rot = { x = g[1], y = g[2], z = g[3], w = g[4] } })
+	end
+	local ok, done, why = pcall(vise.anim.pose.set_many, p, list, { weight = math.max(hold, 0.001), additive = false, ttl_ms = 400 })
+	if not ok or done == false then log("flip pose refused: " .. tostring(if ok then why else done)) end
+end
+-- a smooth line through all the moments, without stopping at any
+local function flip_at(way, s)
+	local n = 1
+	while n < #way - 1 and s > way[n + 1][1] do n += 1 end
+	local a, b = way[n], way[n + 1]
+	local before, after = way[n - 1] or a, way[n + 2] or b
+	local d = b[1] - a[1]
+	local k = math.clamp((s - a[1]) / d, 0, 1)
+	local out = {}
+	for c = 2, 7 do
+		local ga = (b[c] - before[c]) / (b[1] - before[1]) * d
+		local gb = (after[c] - a[c]) / (after[1] - a[1]) * d
+		if n == 1 then ga = (b[c] - a[c]) * 0.6 end
+		out[c - 1] = a[c] * (2 * k ^ 3 - 3 * k ^ 2 + 1) + ga * (k ^ 3 - 2 * k ^ 2 + k) + b[c] * (3 * k ^ 2 - 2 * k ^ 3) + gb * (k ^ 3 - k ^ 2)
+	end
+	return out
+end
+local TORSO = 0.5 -- from the hips to the shoulders
+local function flip_ride(p, dt)
+	local m = flip
+	if p ~= m.p or not valid(m.v) or ask("boolean", "ENTITY::IS_ENTITY_DEAD", "h->b", p) == true then
+		flip_end(p)
+		return
+	end
+	m.t += dt * flip_slow
+	local fx, fy = -math.sin(m.h), math.cos(m.h)
+	if m.bar == nil then
+		local left = math.max(0, 1 - m.t / FLIP_STOP)
+		local ease = left * left * (3 - 2 * left)
+		local _, _, vz = ask("number", "ENTITY::GET_ENTITY_VELOCITY", "h->v3", m.v)
+		call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", m.v, fx * m.speed * ease, fy * m.speed * ease, math.min(vz or 0, 0))
+		if left > 0 then return end		local x, y, z = ask("number", "ENTITY::GET_ENTITY_COORDS", "h,b->v3", p, true)
+		local g = add(add({ 0, 0, 0 }, m.grips.rhand.at, 0.5), m.grips.lhand.at, 0.5)
+		local bx, by, bz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", m.v, g[1], g[2], g[3])
+		if x == nil or bx == nil then flip_end(p) return end
+		m.bar = { bx, by, bz }
+		m.floor = ground(bx + fx * FLIP_FAR, by + fy * FLIP_FAR, bz + 0.6) or bz - 1.1
+		if not flip_seat(p, m) then flip_end(p) return end
+		local br, bf, bu = axes(m.v)
+		if br == nil then flip_end(p) return end
+		m.bars = {}
+		for side, hand in { R = "rhand", L = "lhand" } do
+			local o = m.grips[hand].at
+			local gx, gy, gz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", m.v, o[1], o[2], o[3])
+			if gx == nil then flip_end(p) return end
+			m.bars[side] = { at = { gx, gy, gz }, q = qmul(qmatrix(br, bf, bu), m.grips[hand].q) }
+		end
+		local tilt = FLIP_LAND[1] - 360
+		local back, low = flip_legs(m, FLIP_LAND[2], FLIP_LAND[3], tilt)
+		local a = math.rad(tilt)
+		m.way = {
+			{ 0, (x - bx) * fx + (y - by) * fy, z - bz + TORSO, 0, 60, 80, 15 },
+			FLIP_WAY[1], FLIP_WAY[2], FLIP_WAY[3],
+			{ 1, FLIP_FAR - back + TORSO * math.sin(a), m.floor + 1.0 - low - bz + TORSO * math.cos(a), table.unpack(FLIP_LAND) },
+		}
+		m.side = { x - bx - fx * ((x - bx) * fx + (y - by) * fy), y - by - fy * ((x - bx) * fx + (y - by) * fy) }
+		m.t, m.s, m.fix = 0, 0, {}
+		call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", m.v, true)
+		call("PED::SET_PED_CAN_RAGDOLL", "h,b->", p, false)
+		call("PED::SET_PED_LEG_IK_MODE", "h,i32->", p, 0) -- or the game lifts the hips to put the feet down, and the clothes go up with them
+	end
+	-- the push off the seat builds up instead of starting at full speed
+	local rate = math.min(1, 0.35 + m.t / 0.22 * 0.65) * flip_slow / FLIP_AIR
+	m.s += dt * rate
+	local s = m.s
+	local b = m.bar
+	local arms = math.clamp((s - 0.78) / 0.18, 0, 1)
+	if s < 1 then
+		local w = flip_at(m.way, s)
+		local a = math.rad(w[3])
+		m.lean = if w[3] > 270 then w[3] - 360 else 0
+		local hx, hz = w[1] - TORSO * math.sin(a), w[2] - TORSO * math.cos(a)
+		local off = math.max(0, 1 - s * 3)
+		call("ENTITY::SET_ENTITY_COLLISION", "h,b,b->", p, false, false)
+		local place = { b[1] + fx * hx + m.side[1] * off, b[2] + fy * hx + m.side[2] * off, b[3] + hz, w[3] }
+		call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", p, place[1], place[2], place[3], false, false, false, 0.0)
+		call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", p, -a, 0.0, m.h, 2, true)
+		call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", p, 0.0, 0.0, 0.0)
+		flip_body(p, m, s, { w[4], w[5], w[6] }, { 0, 0, 0 }, 0, smooth(arms), smooth((s - 0.85) / 0.15), 1, if s < 0.78 then place else nil)
+	else
+		local k = math.clamp((s - 1) / FLIP_UP, 0, 1)
+		local c = {}
+		if k < 0.28 then
+			local d = 1 - (1 - k / 0.28) ^ 2
+			for n = 1, 4 do c[n] = FLIP_LAND[n] + (FLIP_DEEP[n] - FLIP_LAND[n]) * d end
+		else
+			local d = smooth((k - 0.28) / 0.5)
+			for n = 1, 4 do c[n] = FLIP_DEEP[n] + ((if n == 1 then 360 else 0) - FLIP_DEEP[n]) * d end
+		end
+		local tilt = c[1] - 360
+		local back, low = flip_legs(m, c[2], c[3], tilt)
+		if k < 0.62 then -- the whole character goes down with the knees: loose clothes follow it, not the pose
+			m.lean = tilt
+			call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", p, b[1] + fx * (FLIP_FAR - back), b[2] + fy * (FLIP_FAR - back), m.floor + 1.0 - low, false, false, false, 0.0)
+			call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", p, -math.rad(tilt), 0.0, m.h, 2, true)
+			call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", p, 0.0, 0.0, 0.0)
+			flip_body(p, m, 1, { c[2], c[3], c[4] }, { 0, 0, 0 }, 0, 1, 1, 1)
+		else -- nearly up: the game takes its character back, standing on the road
+			if not m.down then
+				m.down, m.lean = true, 0
+				call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", p, b[1] + fx * FLIP_FAR, b[2] + fy * FLIP_FAR, m.floor + 1.0, false, false, false, 0.0)
+				call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", p, 0.0, 0.0, m.h, 2, true)
+				call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", p, 0.0, 0.0, 0.0)
+				call("ENTITY::SET_ENTITY_COLLISION", "h,b,b->", p, true, true)
+			end
+			flip_body(p, m, 1, { c[2], c[3], c[4] }, { 0, -back, -low }, tilt, 1, 1, 1 - smooth((k - 0.66) / 0.34))
+		end
+	end
+	if s >= 1 + FLIP_UP then
+		call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", p, 0.0, 0.0, m.h, 2, true)
+		flip_end(p)
+	end
+end
 local held = {}
 local function fresh(name, now)
 	local was = held[name]
@@ -1080,6 +1386,31 @@ vise.on_tick(function(dt)
 	local p = ask("string", "PLAYER::PLAYER_PED_ID", "->h")
 	if not valid(p) then
 		return
+	end
+	-- brake and exit together: over the bars, instead of the game's own way off the bike
+	local ridden = if flip == nil then my_bike(p) else nil
+	local brake = ridden ~= nil and braking() and (st.bike ~= nil or (ask("number", "ENTITY::GET_ENTITY_SPEED", "h->f32", ridden) or 0) >= FLIP_SPEED)
+	if brake or flip or flip_wait then
+		call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, vise.joaat("INPUT_VEH_EXIT"), false)
+	end
+	local over = fresh("flip", key(KEY_FLIP) or pad(PAD_FLIP)) and brake	if flip then
+		local fine, bad = pcall(flip_ride, p, dt)
+		if not fine then
+			log("flip fault: " .. tostring(bad))
+			flip_end()
+		end
+		return
+	end
+	if flip_wait then
+		flip_wait -= dt
+		if st.bike == nil and not rig.live then
+			flip_wait = nil
+			flip_start(p, true)
+		elseif flip_wait <= 0 or st.on then
+			flip_wait = nil
+		end
+	elseif over then
+		flip_start(p)
 	end
 	if fresh("up", key(KEY_UP)) then
 		toggle(p)
@@ -1118,6 +1449,7 @@ log(MOD .. " " .. VERSION .. " loaded")
 pcall(vise.storage.set, "version", VERSION)
 
 vise.on_unload(function()
+	pcall(flip_end)
 	pcall(gears_back, st.bike)
 	if st.bike ~= nil and valid(st.rider) then
 		pcall(steady, st.rider, false)
