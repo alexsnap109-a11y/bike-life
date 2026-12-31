@@ -1,10 +1,10 @@
-﻿BIKE LIFE by ekiy  -  version 0.6.1
+BIKE LIFE by ekiy  -  version 0.7
 Roues arrière et figures à moto et en quad pour GTA 6 (LarpMoreBetter, VODKA)
 ======================================================================
 
 CE QU'IL FAUT
 -------------
-- LarpMoreBetter ou VODKA (la 0.6 a été testée sur LarpMoreBetter ;
+- LarpMoreBetter ou VODKA (la 0.7 a été testée sur LarpMoreBetter ;
   sur VODKA, c'est la version 0.5 qui a été testée)
 - VISE, le chargeur de mods (testé avec la version 1.2.0,
   il faut au moins la 0.9.7), avec les scripts Luau activés
@@ -27,11 +27,13 @@ Clavier
   X         lever / reposer la roue avant
   Y         figure suivante
   C         swerve (maintenir pour enchaîner)
+  Frein + F salto par-dessus le guidon
 
 Manette
   Flèche droite             lever la roue, puis figure suivante
   Flèche droite maintenue   reposer la roue
   Flèche gauche             swerve
+  Frein + triangle (ou Y)   salto par-dessus le guidon
 
 Il faut rouler un peu pour lever la roue.
 Tu peux tourner pendant la roue arrière.
@@ -48,6 +50,21 @@ LES FIGURES
 
 Le personnage reste assis et seuls ses bras bougent : c'est ce qui
 évite les bugs de vêtements et de cheveux.
+
+
+LE SALTO
+--------
+Roule à plus de 15 km/h environ, puis appuie sur le frein et F en même
+temps (frein + triangle ou Y à la manette). La moto s'arrête, le
+personnage passe par-dessus le guidon et retombe debout devant.
+En roue arrière, la roue redescend d'abord.
+Garde de la place devant : le salto ne détecte pas les murs.
+À l'arrêt ou presque, F et triangle font descendre normalement.
+
+
+NOUVEAU DANS LA 0.7
+-------------------
+- Le salto par-dessus le guidon
 
 
 NOUVEAU DANS LA 0.6.1
@@ -71,6 +88,7 @@ Ouvre bike_life.luau avec le Bloc-notes. Les réglages sont tout en haut :
     local KEY_UP = "X"       touche pour lever la roue
     local KEY_TRICK = "Y"    touche pour changer de figure
     local KEY_SWERVE = "C"   touche pour le swerve
+    local KEY_FLIP = "F"     touche du salto (avec le frein)
     local ANGLE = 58         hauteur de la roue arrière, en degrés
 
 
@@ -82,6 +100,7 @@ CE QUI N'EST PAS PARFAIT
   retestés dans la 0.6.
 - Les touches de la manette ont été peu testées.
 - Le frein doit reposer la roue : ce point n'a pas été vérifié.
+- Salto : ne détecte pas les murs ni les voitures devant.
 - Pas testé en coop ni sur les serveurs RP.
 
 
