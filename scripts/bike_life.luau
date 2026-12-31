@@ -1,9 +1,10 @@
 -- Bike Life by ekiy : roues arriere et figures a moto ou en quad.
 -- X : leve ou repose la roue avant.  Y : figure suivante.  C : swerve (coup de guidon a gauche puis a droite, maintenir pour enchainer).
 -- Frein + F (manette : frein + triangle, ou Y) : la moto pile et le pilote passe par-dessus le guidon en salto.
+-- Frein + C (manette : frein + fleche droite) : la moto se leve sur la roue avant et fait un tour complet. Direction a gauche : tour a gauche.
 -- Manette : fleche droite leve la roue, puis change de figure. Fleche droite maintenue : repose la roue. Fleche gauche : swerve.
 
-local VERSION = "0.7.1"
+local VERSION = "0.7.4"
 local MOD = "Bike Life by ekiy"
 
 local KEY_UP = "X"
@@ -20,6 +21,7 @@ local CROUCH = true -- "auto" = Lucia et Jason restent assis, seuls leurs bras b
 local GEAR_DROP = false -- true = retrograder repose la roue avant
 local CLOTHES = false -- true (avec CROUCH = false) = Lucia enleve sa veste et met une casquette pendant les figures, puis se rhabille
 local CAP = "0x44E21C90C62B1D1B" -- la casquette
+local BODY = false -- true = Lucia met une combinaison de sport noire quand elle roule, puis remet ses vetements a pied ; false = elle garde sa tenue
 local STEER = 1.7 -- virage pendant la roue arriere a basse vitesse (rad/s)
 local STEER_FAST = 1.1 -- le meme virage a haute vitesse
 local GRIP = 18 -- entre les deux : force du virage (m/s2)
@@ -1026,6 +1028,41 @@ local function undress(p)
 	call("VISE::_LOAD_OUTFIT_COLLECTION", "u32->b", set)
 	wear = { ped = p, own = own, set = set, wait = 0.0, down = 0.0 }
 end
+-- What Lucia rides in: the game's own black one-piece sport suit. The game takes off what a piece replaces, but the suit
+-- alone leaves shirts on: a top and jeans go on first to push everything else off, then the suit takes their place.
+local RIDING = { suit = 0x60740E83, with = { 0xEC90AA99, 0xD88C531C }, off = { [0xB82D0DBA] = true, [0x70D4BE6A] = true, [0xF8BB65BE] = true, [0xF964BFB7] = true }, look = 0.0, seat = 0.0 }
+local function ride_wear(p)
+	local worn = pieces(p)
+	if #worn == 0 then return end
+	for _, piece in worn do
+		if piece[1] == RIDING.suit then return end -- already in it: nothing to change, nothing to give back
+	end
+	local own = outfit(p)
+	local set = if own then outfit(p) else nil
+	if set == nil then
+		if own then call("MISC::_RELEASE_OUTFIT_COLLECTION", "u32->", own) end
+		return
+	end
+	for _, piece in worn do
+		if RIDING.off[piece[2]] then call("MISC::_REMOVE_OUTFIT_COLLECTION_ITEM", "u32,u32->b", set, piece[1]) end
+	end
+	for _, item in RIDING.with do
+		call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "u32,u64->b", set, string.format("0x44E21C90%08X", item))
+	end
+	call("VISE::_LOAD_OUTFIT_COLLECTION", "u32->b", own)
+	call("VISE::_LOAD_OUTFIT_COLLECTION", "u32->b", set)
+	wear = { ped = p, own = own, set = set, wait = 0.0, down = 0.0, riding = true, suit = 0.45 }
+end
+local function ride_suit(p)
+	local set = outfit(p)
+	if set == nil then return end
+	for _, item in RIDING.with do
+		call("MISC::_REMOVE_OUTFIT_COLLECTION_ITEM", "u32,u32->b", set, item)
+	end
+	call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "u32,u64->b", set, string.format("0x44E21C90%08X", RIDING.suit))
+	call("VISE::_LOAD_OUTFIT_COLLECTION", "u32->b", set)
+	wear.set, wear.wait = set, 0.0
+end
 local function redress()
 	if wear.own ~= nil and valid(wear.ped) and wear.set == nil and not put_on(wear.ped, wear.own) then
 		return false
@@ -1039,6 +1076,19 @@ local function redress()
 	return true
 end
 local function clothes(p, up, dt)
+	if BODY then
+		RIDING.look -= dt
+		if RIDING.look <= 0 then
+			RIDING.look = 0.5
+			RIDING.on = my_bike(p) ~= nil
+			RIDING.seat = if RIDING.on then RIDING.seat + 0.5 else 0
+			if wear.ped == nil and RIDING.seat >= 1 and not up and string.upper(ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", p) or "") == string.upper(LUCIA) then
+				ride_wear(p)
+			end
+		end
+		up = RIDING.on
+	end
+	if wear.ped == nil and BODY then return end
 	if wear.ped == nil then
 		if up and CLOTHES and CROUCH == false and string.upper(ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", p) or "") == string.upper(LUCIA) then
 			undress(p)
@@ -1055,8 +1105,16 @@ local function clothes(p, up, dt)
 		end
 		return
 	end
+	if wear.suit ~= nil then -- the first pieces are on: now the suit
+		wear.suit -= dt
+		if wear.suit <= 0 then
+			wear.suit = nil
+			ride_suit(wear.ped)
+		end
+		return
+	end
 	wear.down = if up and p == wear.ped then 0 else wear.down + dt
-	if wear.down > 1.2 then
+	if wear.down > (if wear.riding then 6 else 1.2) then
 		redress()
 	end
 end
@@ -1399,6 +1457,147 @@ local function flip_ride(p, dt)
 		flip_end(p)
 	end
 end
+-- 360 on the front wheel: the brake lifts the back, the whole bike turns once around the front tyre, then comes back down and rolls on.
+local TOUR = { speed = 4, angle = 47, up = 0.6, turn = 2.1, brake = 11, slide = 1.7, away = 4, lean = 6 }
+local tour, tour_wait = nil, nil
+local function tour_end(p)
+	local m = tour
+	tour = nil
+	if m ~= nil and valid(m.p) then
+		steady(m.p, false)
+	end
+end
+local function tour_start(p, slow)
+	local v = my_bike(p)
+	if tour ~= nil or flip ~= nil or v == nil then return end
+	if quads[ask("string", "ENTITY::GET_ENTITY_MODEL", "h->u64", v) or ""] then return end
+	if st.bike ~= nil or rig.live then -- in a wheelie: the front wheel comes down first
+		st.on, tour_wait = false, 2.5
+		return
+	end
+	local r, f, u = axes(v)
+	local speed = ask("number", "ENTITY::GET_ENTITY_SPEED", "h->f32", v) or 0
+	if r == nil or speed < (if slow then 0.5 else TOUR.speed) or u[3] < 0.8 then return end
+	-- the middle of the front wheel, seen from the bike
+	local x, y, z
+	local i = ask("number", "ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", v, vise.joaat("wheel_lf"))
+	if i ~= nil and i >= 0 then
+		x, y, z = ask("number", "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", v, i)
+	end
+	local ox, oy, oz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", v, 0.0, 0.0, 0.0)
+	if ox == nil then return end
+	if x == nil then
+		i = nil
+		log("no front wheel bone")
+		x, y, z = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", v, 0.0, 0.72, -0.2)
+	end
+	local d = { x - ox, y - oy, z - oz }
+	local floor = ground(x, y, z + 0.5)
+	if floor == nil or z - floor > 0.9 then return end -- in the air
+	local h = math.atan2(-f[1], f[2])
+	local fx, fy = -math.sin(h), math.cos(h)
+	-- room for the slide and for the bike to go round
+	local far = math.max(0, speed * speed - TOUR.slide ^ 2) / (2 * TOUR.brake) + TOUR.turn * TOUR.slide
+	local free = not blocked(v, { x, y, z + 0.4 }, { x + fx * (far + 1.9), y + fy * (far + 1.9), z + 0.4 + math.clamp(f[3], -0.3, 0.3) * far }, THINGS)
+	for _, at in { far * 0.6, far } do
+		local cx, cy = x + fx * at, y + fy * at
+		local cz = (ground(cx, cy, z + 1) or floor) + 0.75
+		for n = 0, 7 do
+			local a = n * math.pi / 4
+			free = free and not blocked(v, { cx, cy, cz }, { cx + math.cos(a) * 1.9, cy + math.sin(a) * 1.9, cz }, THINGS)
+		end
+	end
+	if not free then
+		log("360 refused: no room")
+		return
+	end
+	steady(p, true)
+	tour = { p = p, v = v, t = 0, k = 0, bone = i, sink = 0, h = h, speed = speed, way = if steering() > 0.3 then 1 else -1,
+		wheel = { dot(d, r), dot(d, f), dot(d, u) }, size = math.clamp(z - floor, 0.2, 0.5), at = { x, y, z }, slope = math.asin(math.clamp(f[3], -0.5, 0.5)) }
+end
+local function tour_ride(p, dt)
+	local m = tour
+	if p ~= m.p or my_bike(p) ~= m.v or ask("boolean", "ENTITY::IS_ENTITY_DEAD", "h->b", p) == true then
+		tour_end(p)
+		return
+	end
+	local r, f, u = axes(m.v)
+	local ox, oy, oz = ask("number", "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", m.v, 0.0, 0.0, 0.0)
+	if r == nil or ox == nil then tour_end(p) return end
+	local arm = add(add(add({ 0, 0, 0 }, r, m.wheel[1]), f, m.wheel[2]), u, m.wheel[3]) -- from the bike to its front wheel
+	local wheel = add({ ox, oy, oz }, arm)
+	if len(add(m.at, wheel, -1)) > 0.9 or u[3] < 0.1 or m.t > 7 then -- it hit something: back to the game
+		log("360 stopped")
+		tour_end(p)
+		return
+	end
+	dt *= flip_slow
+	m.t += dt
+	if m.k > 0.8 and not braking() then
+		m.speed = math.min(m.speed + 9 * dt, TOUR.away)
+	else
+		m.speed = math.max(m.speed - TOUR.brake * dt, math.min(m.speed, TOUR.slide))
+	end
+	if m.t > TOUR.up * 0.6 and m.speed < 6 then
+		m.k = math.min(1, m.k + dt / TOUR.turn)
+	end
+	local up = smooth(m.t / TOUR.up) * (1 - smooth((m.k - 0.7) / 0.3))
+	local h = m.h + m.way * 2 * math.pi * smooth(m.k)
+	local before = m.at
+	local x, y = before[1] - math.sin(m.h) * m.speed * dt, before[2] + math.cos(m.h) * m.speed * dt
+	local floor = ground(x, y, wheel[3] + 0.5)
+	-- the fork moves while the bike turns: the height the wheel really has is measured, and it is kept on the road
+	if m.bone and floor and m.k > 0 then
+		local _, _, bz = ask("number", "ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", m.v, m.bone)
+		if bz ~= nil then
+			m.sink = math.clamp(m.sink + (floor + m.size - 0.02 * up - bz) * (1 - math.exp(-12 * dt)), -0.15, 0.1)
+		end
+	end
+	m.at = { x, y, if floor then floor + m.size + m.sink * smooth((1 - m.k) / 0.1) else before[3] }
+	local fx, fy = -math.sin(h), math.cos(h)
+	local rear = ground(x - fx * 1.4, y - fy * 1.4, wheel[3] + 0.5)
+	if floor and rear and math.abs(floor - rear) < 0.7 then
+		m.slope += (math.atan2(floor - rear, 1.4) - m.slope) * (1 - math.exp(-10 * dt))
+	end
+	local a, b = m.slope - math.rad(TOUR.angle) * up, math.rad(-m.way * TOUR.lean) * math.sin(math.pi * m.k)
+	local side, tall = { fy, -fx, 0 }, { -fx * math.sin(a), -fy * math.sin(a), math.cos(a) }
+	local to = {
+		add(add({ 0, 0, 0 }, side, math.cos(b)), tall, -math.sin(b)),
+		{ fx * math.cos(a), fy * math.cos(a), math.sin(a) },
+		add(add({ 0, 0, 0 }, tall, math.cos(b)), side, math.sin(b)),
+	}
+	-- the turn wanted during this frame, and what is still missing from the last ones
+	local real = dt / flip_slow
+	local gain = math.min(14, 0.6 / real)
+	local spin = { 0, 0, 0 }
+	for n, now in { r, f, u } do
+		spin = add(spin, cross(now, to[n]), 0.5 * gain)
+	end
+	m.turned = { 0, 0, 0 }
+	if m.to then
+		for n = 1, 3 do m.turned = add(m.turned, cross(m.to[n], to[n]), 0.5 / real) end
+	end
+	spin = add(spin, m.turned)
+	m.to = to
+	local fast = len(spin)
+	if fast > 9 then spin = add({ 0, 0, 0 }, spin, 9 / fast) end
+	if m.k > 0 then -- the front tyre holds the turn back: from here the bike is put in place at every frame, and its speed matches
+		arm = add(add(add({ 0, 0, 0 }, to[1], m.wheel[1]), to[2], m.wheel[2]), to[3], m.wheel[3])
+		local put = add(m.at, arm, -1)
+		call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", m.v, put[1], put[2], put[3], false, false, false, 0.0)
+		call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", m.v, a, b, h, 2, true)
+		wheel, spin = before, add({ 0, 0, 0 }, m.turned or { 0, 0, 0 })
+	end
+	local go = add(add({ 0, 0, 0 }, add(m.at, before, -1), 1 / real), add(before, wheel, -1), gain)
+	go = add(go, cross(spin, arm), -1) -- the bike swings around its front wheel
+	call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", m.v, go[1], go[2], go[3])
+	call("ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", m.v, spin[1], spin[2], spin[3])
+	if m.k >= 1 then
+		call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", m.v, fx * m.speed, fy * m.speed, math.min(go[3], 0))
+		call("ENTITY::SET_ENTITY_ANGULAR_VELOCITY", "h,v3->", m.v, 0.0, 0.0, 0.0)
+		tour_end(p)
+	end
+end
 local held = {}
 local function fresh(name, now)
 	local was = held[name]
@@ -1429,7 +1628,21 @@ vise.on_tick(function(dt)
 	if brake or flip or flip_wait then
 		call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, vise.joaat("INPUT_VEH_EXIT"), false)
 	end
-	local over = fresh("flip", key(KEY_FLIP) or pad(PAD_FLIP)) and brake	if flip then
+	local over = fresh("flip", key(KEY_FLIP) or pad(PAD_FLIP)) and brake
+	local round = fresh("round", key(KEY_SWERVE)) and brake
+	-- on the pad it is brake and right: left alone also opens the radio of the game
+	if fresh("round pad", pad("DPAD_RIGHT") and brake) and not long and tour == nil then
+		round, press, long = true, 0.0, true -- this press is used up: it does not raise or lower the front wheel as well
+	end
+	if tour then
+		local fine, bad = pcall(tour_ride, p, dt)
+		if not fine then
+			log("360 fault: " .. tostring(bad))
+			tour_end(p)
+		end
+		return
+	end
+	if flip then
 		local fine, bad = pcall(flip_ride, p, dt)
 		if not fine then
 			log("flip fault: " .. tostring(bad))
@@ -1445,8 +1658,18 @@ vise.on_tick(function(dt)
 		elseif flip_wait <= 0 or st.on then
 			flip_wait = nil
 		end
+	elseif tour_wait then
+		tour_wait -= dt
+		if st.bike == nil and not rig.live then
+			tour_wait = nil
+			tour_start(p, true)
+		elseif tour_wait <= 0 or st.on then
+			tour_wait = nil
+		end
 	elseif over then
 		flip_start(p)
+	elseif round then
+		tour_start(p)
 	end
 	if fresh("up", key(KEY_UP)) then
 		toggle(p)
@@ -1486,6 +1709,7 @@ pcall(vise.storage.set, "version", VERSION)
 
 vise.on_unload(function()
 	pcall(flip_end)
+	pcall(tour_end)
 	pcall(gears_back, st.bike)
 	if st.bike ~= nil and valid(st.rider) then
 		pcall(steady, st.rider, false)
